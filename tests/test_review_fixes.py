@@ -14,18 +14,20 @@ import time
 from pathlib import Path
 
 from odsp.facade import Facade
-from odsp.isolation import IsolationFailure, InstrumentCrashed
+from odsp.isolation import INSTRUMENT_TIMEOUT_SECONDS, PROBE_TIMEOUT_SECONDS, IsolationFailure, InstrumentCrashed
 from odsp.mcp_server import _PROTOCOL, _schemas
 from odsp.pins import instrument_source
 from odsp.policy import load_policy
+from odsp.policy import PolicyError
 from odsp.refusals import (
     ATTEMPT_LIMIT,
+    CLOSED_SURFACE,
     INTERNAL_ERROR,
     JOURNAL_UNAVAILABLE,
     SELF_ADMISSION_FORBIDDEN,
     STORE_UNSAFE,
 )
-from odsp.store import MAX_ATTEMPTS_PER_PLAN, Store
+from odsp.store import CLAIM_TTL_SECONDS, MAX_ATTEMPTS_PER_PLAN, Store, owner_alive, process_start
 from odsp.surface import ATTEMPT_KEY_PATTERN, NOTE_PATTERN
 from tests.support import CAPTURE, INSTRUMENT, REPO, OdspTest
 
@@ -150,8 +152,22 @@ class ReviewFixTest(OdspTest):
             send_raw(json.dumps({"jsonrpc": "2.0", "id": 8, "method": "tools/list"}).encode())
             listed = read()
             names = [item["name"] for item in listed["result"]["tools"]]
-            self.assertEqual(len(names), 13)
+            self.assertEqual(len(names), 12)
             self.assertIn("capabilities_list", names)
+            self.assertNotIn("plan_admit", names)
+            send_raw(
+                json.dumps(
+                    {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["not-an-object"]}
+                ).encode()
+            )
+            invalid_params = read()
+            self.assertEqual(invalid_params["id"], 4)
+            self.assertEqual(invalid_params["error"]["code"], -32602)
+            send_raw(json.dumps({"jsonrpc": "2.0", "id": 5, "result": {"ignored": True}}).encode())
+            send_raw(json.dumps({"jsonrpc": "2.0", "id": 6, "method": "ping", "params": {}}).encode())
+            pong = read()
+            self.assertEqual(pong["id"], 6)
+            self.assertIn("result", pong)
             send_raw(
                 json.dumps(
                     {
@@ -186,30 +202,35 @@ class ReviewFixTest(OdspTest):
             model.facade,
             "plan_admit",
             {"plan_id": created["plan_id"], "digest": created["digest"]},
-            SELF_ADMISSION_FORBIDDEN,
+            CLOSED_SURFACE,
         )
-        without = self.world(
-            "model.noadmit",
-            grants=["plan.create", "evidence.read", "capture.inspect"],
-            store=model.store,
-            root=model.root,
+        mixed = write_mixed = model.root / "mixed.json"
+        mixed.write_text(
+            json.dumps(
+                {
+                    "schema": "odsp.launch_policy.v1",
+                    "principal_id": "operator.mixed",
+                    "operator_id": "operator.local",
+                    "grants": ["plan.admit", "plan.create"],
+                    "instruments": [INSTRUMENT],
+                    "compare": {"summary": "covariance_trace"},
+                }
+            ),
+            encoding="utf-8",
         )
-        self.assert_refusal(
-            without.facade,
-            "plan_admit",
-            {"plan_id": created["plan_id"], "digest": created["digest"]},
-            "missing_grant",
-        )
-        admitted = self.operator_for(model).facade.call(
-            "plan_admit",
-            {"plan_id": created["plan_id"], "digest": created["digest"]},
-        )
+        with self.assertRaises(PolicyError):
+            load_policy(write_mixed)
+        same = self.world("model.survey", grants=["plan.admit"], store=model.store, root=model.root)
+        with self.assertRaises(Exception) as caught:
+            same.facade.admit_plan(created["plan_id"], created["digest"])
+        self.assertEqual(getattr(caught.exception, "code", None), SELF_ADMISSION_FORBIDDEN)
+        admitted = self.operator_for(model).facade.admit_plan(created["plan_id"], created["digest"])
         self.assertEqual(admitted["status"], "admitted")
         sample = json.loads((REPO / "deploy" / "example-launch-policy.json").read_text(encoding="utf-8"))
         self.assertNotIn("plan.admit", sample["grants"])
         self.assertEqual(load_policy(REPO / "deploy" / "example-launch-policy.json").principal_id, "model.survey")
         operator = load_policy(REPO / "deploy" / "example-operator-policy.json")
-        self.assertIn("plan.admit", operator.grants)
+        self.assertEqual(operator.grants, frozenset({"plan.admit"}))
         self.assertNotEqual(operator.principal_id, sample["principal_id"])
 
     def test_read_only_journal_does_not_run_or_retain(self) -> None:
@@ -219,7 +240,7 @@ class ReviewFixTest(OdspTest):
             "plan_create",
             {"instrument_id": INSTRUMENT, "evidence_ids": [evidence_id], "parameters": {"model": "identity"}},
         )
-        self.operator_for(world).facade.call("plan_admit", {"plan_id": created["plan_id"], "digest": created["digest"]})
+        self.operator_for(world).facade.admit_plan(created["plan_id"], created["digest"])
         os.chmod(world.store.jsonl_path, 0o444)
         before = [path for path in world.store.root.joinpath("blobs").rglob("*") if path.is_file()]
         self.assert_refusal(
@@ -284,7 +305,7 @@ class ReviewFixTest(OdspTest):
             "plan_create",
             {"instrument_id": INSTRUMENT, "evidence_ids": [evidence_id], "parameters": {"model": "identity"}},
         )
-        self.operator_for(world).facade.call("plan_admit", {"plan_id": created["plan_id"], "digest": created["digest"]})
+        self.operator_for(world).facade.admit_plan(created["plan_id"], created["digest"])
         import odsp.facade as facade_module
 
         calls = {"n": 0}
@@ -361,7 +382,11 @@ class ReviewFixTest(OdspTest):
             ("2000-01-01T00:00:00Z", "key-0"),
         )
         mode, _created = world.store.claim_run(attempt_key="key-0", plan_digest=plan, principal_id="model.survey")
-        self.assertEqual(mode, "execute")
+        self.assertEqual(mode, "wait")
+        self.assertGreaterEqual(
+            CLAIM_TTL_SECONDS,
+            2 * (PROBE_TIMEOUT_SECONDS + INSTRUMENT_TIMEOUT_SECONDS) + 10,
+        )
 
     def test_helper_failure_on_the_instrument_path_is_isolation(self) -> None:
         import odsp.isolation as isolation
@@ -405,7 +430,7 @@ class ReviewFixTest(OdspTest):
         world = self.world(grants=["capabilities.list"])
         real_link = os.link
 
-        def crash(src: str, dst: str) -> None:
+        def crash(*_args: object, **_kwargs: object) -> None:
             raise OSError("simulated crash before publish")
 
         os.link = crash  # type: ignore[assignment]
@@ -429,6 +454,131 @@ class ReviewFixTest(OdspTest):
         with self.assertRaises(Exception) as caught:
             Store(evidence)
         self.assertEqual(getattr(caught.exception, "code", None), STORE_UNSAFE)
+        live = self.world("model.swap", grants=["capabilities.list"])
+        outside = live.root / "outside"
+        outside.mkdir()
+        blobs = live.store.root / "blobs"
+        os.rmdir(blobs)
+        os.symlink(outside, blobs)
+        with self.assertRaises(Exception) as swapped:
+            live.store.retain_observation(CAPTURE, operator_id="operator.local")
+        self.assertEqual(getattr(swapped.exception, "code", None), STORE_UNSAFE)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_dead_owner_is_taken_over_and_unknown_owner_waits(self) -> None:
+        from odsp.canonical import canonical_bytes
+
+        world = self.world(grants=["capabilities.list"])
+        plan = "sha256:" + "ef" * 32
+        mode, created = world.store.claim_run(attempt_key="live", plan_digest=plan, principal_id="model.survey")
+        self.assertEqual(mode, "execute")
+        self.assertTrue(owner_alive(json.loads(world.store.get_run("live")["detail"])))
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        start = None
+        for _ in range(50):
+            start = process_start(proc.pid)
+            if start is not None:
+                break
+            time.sleep(0.02)
+        self.assertIsNotNone(start)
+        proc.kill()
+        proc.wait(timeout=5)
+        self.assertFalse(owner_alive({"phase": "claimed", "owner_pid": proc.pid, "owner_start": start}))
+        world.store._db.execute(
+            "UPDATE runs SET detail = ? WHERE attempt_key = ?",
+            (
+                canonical_bytes({"phase": "claimed", "owner_pid": proc.pid, "owner_start": start}).decode("ascii"),
+                "live",
+            ),
+        )
+        mode, taken = world.store.claim_run(attempt_key="live", plan_digest=plan, principal_id="model.survey")
+        self.assertEqual(mode, "execute")
+        self.assertNotEqual(taken, created)
+        self.assertFalse(
+            world.store.finish_run(
+                attempt_key="live",
+                created_at=created,
+                status="failed",
+                result_digest=None,
+                detail={"phase": "stale"},
+            )
+        )
+        mode, _fresh = world.store.claim_run(attempt_key="anon", plan_digest=plan, principal_id="model.survey")
+        self.assertEqual(mode, "execute")
+        world.store._db.execute(
+            "UPDATE runs SET detail = ? WHERE attempt_key = ?",
+            (canonical_bytes({"phase": "claimed"}).decode("ascii"), "anon"),
+        )
+        mode, _again = world.store.claim_run(attempt_key="anon", plan_digest=plan, principal_id="model.survey")
+        self.assertEqual(mode, "wait")
+
+    def test_commit_failure_after_jsonl_append_is_rolled_back(self) -> None:
+        import sqlite3
+
+        world = self.world(grants=["capabilities.list"])
+        world.store.audit(
+            principal_id="model.survey",
+            kind="retain",
+            tool="operator.retain",
+            code=None,
+            subject_digest=None,
+            detail={"marker": "kept"},
+        )
+        def boom() -> None:
+            raise sqlite3.OperationalError("commit failed")
+
+        world.store._commit_audit = boom  # type: ignore[method-assign]
+        with self.assertRaises(Exception):
+            world.store.audit(
+                principal_id="model.survey",
+                kind="refusal",
+                tool="capabilities_list",
+                code="missing_grant",
+                subject_digest=None,
+                detail={"marker": "lost"},
+            )
+        self.assertTrue(world.store.journal_consistent())
+        markers = [event["detail"].get("marker") for event in world.store.audit_events()]
+        self.assertEqual(markers, ["kept"])
+        self.assertNotIn("lost", world.store.jsonl_path.read_text(encoding="utf-8"))
+
+    def test_interpreter_paths_follow_the_running_version(self) -> None:
+        import odsp.ns_helper as ns_helper
+
+        source = (REPO / "src" / "odsp" / "ns_helper.py").read_text(encoding="utf-8")
+        self.assertNotIn("python3.12", source)
+        binary, stdlib = ns_helper.require_interpreter()
+        self.assertEqual(binary, f"/usr/bin/python{sys.version_info.major}.{sys.version_info.minor}")
+        self.assertTrue(os.path.isfile(binary))
+        self.assertFalse(os.path.islink(binary))
+        self.assertTrue(os.path.isdir(stdlib))
+        with self.assertRaises(SystemExit) as caught:
+            saved = sys.stdout
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")
+            try:
+                ns_helper.require_interpreter((3, 90))
+            finally:
+                sys.stdout.close()
+                sys.stdout = saved
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_canonical_bytes_are_pinned_with_the_instrument(self) -> None:
+        import hashlib
+
+        from odsp.canonical import canonical_bytes
+        from odsp.pins import canonical_source
+
+        pins = json.loads((REPO / "src" / "odsp" / "pins.json").read_text(encoding="utf-8"))
+        self.assertTrue(pins["canonical"]["flagged"])
+        self.assertTrue(pins["instruments"][0]["flagged"])
+        self.assertEqual(pins["instruments"][0]["version"], "1.0.1")
+        self.assertEqual(
+            pins["canonical"]["sha256"],
+            hashlib.sha256((REPO / "src" / "odsp" / "canonical.py").read_bytes()).hexdigest(),
+        )
+        shipped = canonical_source()
+        self.assertIn("There is no second encoder", shipped)
+        self.assertEqual(canonical_bytes({"a": 1}), b'{"a":1}')
 
     def test_schema_patterns_match_facade_rules(self) -> None:
         schemas = _schemas()

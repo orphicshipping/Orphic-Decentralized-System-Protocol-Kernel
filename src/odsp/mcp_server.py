@@ -62,7 +62,7 @@ def _schemas() -> dict[str, dict[str, Any]]:
             "additionalProperties": False,
             "required": ["instrument_id", "evidence_ids", "parameters"],
             "properties": {
-                "instrument_id": {"type": "string", "const": "physical.covariance_propagate@1.0.0"},
+                "instrument_id": {"type": "string", "const": "physical.covariance_propagate@1.0.1"},
                 "evidence_ids": {"type": "array", "minItems": 1, "maxItems": 1, "items": digest},
                 "parameters": {
                     "type": "object",
@@ -71,12 +71,6 @@ def _schemas() -> dict[str, dict[str, Any]]:
                     "properties": {"model": {"type": "string", "enum": ["identity", "scale_half"]}},
                 },
             },
-        },
-        "plan_admit": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["plan_id", "digest"],
-            "properties": {"plan_id": digest, "digest": digest},
         },
         "run_submit": {
             "type": "object",
@@ -121,7 +115,6 @@ def tool_descriptors() -> list[dict[str, Any]]:
         "artifact_read": "Page typed retained artifacts.",
         "observe": "Return a held, non-admitted projection of one artifact.",
         "plan_create": "Propose a plan over retained evidence. The plan is not admitted.",
-        "plan_admit": "Admit the exact plan digest. The creating principal cannot admit its own plan.",
         "run_submit": "Run an admitted plan. The same attempt key is idempotent.",
         "run_get": "Read a prior run for this principal.",
         "compare": "Compare two retained results under the host covariance-trace policy.",
@@ -172,9 +165,12 @@ def serve(facade: Facade, stdin: Any = None, stdout: Any = None) -> None:
 
 
 def _dispatch(facade: Facade, descriptors: list[dict[str, Any]], message: dict[str, Any]) -> dict[str, Any] | None:
+    # A response has an id and no method. It is not a request, so it gets no reply.
+    if "method" not in message:
+        return None
     method = message.get("method")
     msg_id = message.get("id")
-    if method == "notifications/initialized" or (method or "").startswith("notifications/"):
+    if method == "notifications/initialized" or (isinstance(method, str) and method.startswith("notifications/")):
         return None
     if msg_id is None:
         return None
@@ -193,6 +189,8 @@ def _dispatch(facade: Facade, descriptors: list[dict[str, Any]], message: dict[s
     if method == "tools/list":
         return _ok(msg_id, {"tools": descriptors})
     if method == "tools/call":
+        if "params" in message and not isinstance(message["params"], dict):
+            return _err(msg_id, -32602, "Invalid params")
         params = message.get("params") or {}
         name = params.get("name")
         arguments = params.get("arguments") or {}

@@ -52,8 +52,7 @@ _LIBC.syscall.restype = ctypes.c_long
 _LIBC.syscall.argtypes = [ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
 
 _ALLOWED_FILES = {"covariance.py", "probe.py", "canonical.py"}
-_BIND_FILES = (
-    "/usr/bin/python3.12",
+_BIND_LIBS = (
     "/lib/x86_64-linux-gnu/libc.so.6",
     "/lib/x86_64-linux-gnu/libm.so.6",
     "/lib/x86_64-linux-gnu/libz.so.1",
@@ -61,7 +60,6 @@ _BIND_FILES = (
     "/lib/x86_64-linux-gnu/libcrypto.so.3",
     "/lib64/ld-linux-x86-64.so.2",
 )
-_BIND_DIRS = ("/usr/lib/python3.12",)
 _SCRUBBED = {
     "PATH": "/usr/bin:/bin",
     "LANG": "C.UTF-8",
@@ -85,6 +83,23 @@ class _CapData(ctypes.Structure):
         ("permitted", ctypes.c_uint32),
         ("inheritable", ctypes.c_uint32),
     ]
+
+
+def interpreter_layout(version: tuple[int, int]) -> tuple[str, str]:
+    major, minor = version
+    return (f"/usr/bin/python{major}.{minor}", f"/usr/lib/python{major}.{minor}")
+
+
+def require_interpreter(version: tuple[int, int] | None = None) -> tuple[str, str]:
+    """Bind the interpreter that is actually running. Missing paths fail closed."""
+    if version is None:
+        version = (sys.version_info.major, sys.version_info.minor)
+    binary, stdlib = interpreter_layout(version)
+    if not os.path.isfile(binary) or os.path.islink(binary):
+        fail("interpreter missing")
+    if not os.path.isdir(stdlib) or os.path.islink(stdlib):
+        fail("interpreter missing")
+    return binary, stdlib
 
 
 def fail(detail: str) -> None:
@@ -147,15 +162,15 @@ def main() -> None:
     entry = request["entry"]
     if entry not in _ALLOWED_FILES or entry not in files:
         fail("helper entry")
+    binary, stdlib = require_interpreter()
     try:
         if _LIBC.mount(b"none", b"/", None, MS_REC | MS_PRIVATE, None) != 0:
             fail("mount private")
         os.makedirs(root + "/put_old", exist_ok=True)
         mount(root.encode(), root, None, MS_BIND)
-        for path in _BIND_FILES:
+        for path in (binary, *_BIND_LIBS):
             bind_readonly(path, root + path)
-        for path in _BIND_DIRS:
-            bind_readonly(path, root + path)
+        bind_readonly(stdlib, root + stdlib)
         for name in ("tmp", "proc", "app"):
             os.makedirs(os.path.join(root, name), exist_ok=True)
         mount(b"proc", os.path.join(root, "proc"), b"proc", 0)
@@ -190,8 +205,8 @@ def main() -> None:
         fail(f"mount {exc.errno}")
     drop_privileges()
     os.execve(
-        "/usr/bin/python3.12",
-        ["/usr/bin/python3.12", "-I", "-B", f"/app/{entry}"],
+        binary,
+        [binary, "-I", "-B", f"/app/{entry}"],
         _SCRUBBED,
     )
     fail("exec")

@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Canonical JSON and content digests.
 
-The isolated instrument repeats this encoding. tests/test_canonical.py locks the two
-copies together. Do not change one without the other.
+The companion loads this same module, copied into the sandbox as
+/app/canonical.py. There is no second encoder. tests/test_canonical.py locks
+the host import to this module.
 """
 
 from __future__ import annotations

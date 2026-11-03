@@ -13,7 +13,6 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-import odsp.canonical as canonical
 from odsp.refusals import ISOLATION_UNAVAILABLE, Refusal
 
 _HELPER = Path(__file__).resolve().with_name("ns_helper.py")
@@ -42,6 +41,9 @@ _ALLOWED_CHILD_ENV = frozenset(
 )
 _ROOT_ENTRIES = frozenset({"usr", "lib", "lib64", "tmp", "proc", "app"})
 _ZERO_CAP = "0000000000000000"
+# Wall-clock ceilings. The 5s CPU rlimit does not bound these.
+PROBE_TIMEOUT_SECONDS = 20
+INSTRUMENT_TIMEOUT_SECONDS = 20
 
 _PROBE = r"""
 import json, os
@@ -99,7 +101,7 @@ def assert_isolated(canary_paths: list[str]) -> dict[str, Any]:
             files={"probe.py": _PROBE},
             job={"paths": canary_paths},
             entry="probe.py",
-            timeout=20,
+            timeout=PROBE_TIMEOUT_SECONDS,
         )
     except IsolationFailure as exc:
         raise Refusal(ISOLATION_UNAVAILABLE, "Companion isolation is unavailable.") from exc
@@ -110,13 +112,16 @@ def assert_isolated(canary_paths: list[str]) -> dict[str, Any]:
 
 def run_instrument(source: str, job: dict[str, Any], *, canary_paths: list[str]) -> dict[str, Any]:
     assert_isolated(canary_paths)
-    canonical_source = Path(canonical.__file__).read_text(encoding="utf-8")
+    # The pin covers every file copied into the sandbox, including the encoder.
+    from odsp.pins import canonical_source
+
+    shipped_canonical = canonical_source()
     try:
         return _spawn(
-            files={"covariance.py": source, "canonical.py": canonical_source},
+            files={"covariance.py": source, "canonical.py": shipped_canonical},
             job=job,
             entry="covariance.py",
-            timeout=20,
+            timeout=INSTRUMENT_TIMEOUT_SECONDS,
         )
     except IsolationFailure as exc:
         raise Refusal(ISOLATION_UNAVAILABLE, "Companion isolation is unavailable.") from exc

@@ -12,7 +12,7 @@ from odsp.instruments import covariance as covariance_module
 from odsp.instruments.covariance import validate_capture
 from odsp.isolation import assert_isolated
 from odsp.refusals import ISOLATION_UNAVAILABLE, NOT_A_CAPTURE, NOT_FOUND, Refusal
-from odsp.surface import KNOWN_GRANTS
+from odsp.surface import MODEL_GRANTS
 from odsp.transport_stub import serve_private_stream
 from tests.support import CAPTURE, INSTRUMENT, REPO, OdspTest
 
@@ -37,12 +37,7 @@ def _independent_scale(capture: dict, factor: float) -> list[dict]:
 class EndToEndTest(OdspTest):
     def test_inspect_plan_admit_run_retain_compare_review(self) -> None:
         model = self.world()
-        operator = self.world(
-            "operator.admit",
-            grants=["plan.admit", "capabilities.list"],
-            store=model.store,
-            root=model.root,
-        )
+        operator = self.operator_for(model)
         evidence_id = model.store.retain_observation(CAPTURE, operator_id="operator.local")["digest"]
         inspected = model.facade.call("capture_inspect", {"evidence_id": evidence_id})
         self.assertEqual(inspected["ok"], True)
@@ -72,10 +67,7 @@ class EndToEndTest(OdspTest):
                     },
                 )
                 self.assertFalse(created["admitted"])
-                admitted = operator.facade.call(
-                    "plan_admit",
-                    {"plan_id": created["plan_id"], "digest": created["digest"]},
-                )
+                admitted = operator.facade.admit_plan(created["plan_id"], created["digest"])
                 self.assertEqual(admitted["status"], "admitted")
                 run = model.facade.call(
                     "run_submit",
@@ -173,7 +165,7 @@ class EndToEndTest(OdspTest):
             "plan_create",
             {"instrument_id": INSTRUMENT, "evidence_ids": [evidence_id], "parameters": {"model": "identity"}},
         )
-        self.operator_for(world).facade.call("plan_admit", {"plan_id": created["plan_id"], "digest": created["digest"]})
+        self.operator_for(world).facade.admit_plan(created["plan_id"], created["digest"])
 
         def _down(*_args: object, **_kwargs: object) -> dict:
             raise Refusal(ISOLATION_UNAVAILABLE, "Companion isolation is unavailable.")
@@ -201,7 +193,7 @@ class EndToEndTest(OdspTest):
         self.assertEqual(caught.exception.code, "stream_transport_not_enabled")
 
     def test_operator_cli_retains_and_lists_audit(self) -> None:
-        world = self.world(grants=list(KNOWN_GRANTS))
+        world = self.world(grants=list(MODEL_GRANTS))
         payload = world.root / "capture.json"
         payload.write_text(json.dumps(CAPTURE), encoding="utf-8")
         env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(REPO / "src")}

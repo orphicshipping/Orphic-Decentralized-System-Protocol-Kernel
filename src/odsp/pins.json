@@ -2,17 +2,25 @@
   "schema": "odsp.instrument_pins.v1",
   "origin": "internal",
   "pilot_commit": null,
+  "canonical": {
+    "source": "src/odsp/canonical.py",
+    "sha256": "cc05dc27bdc5e243e60a5303fa4c889c73644316dc0ef0c3e1c17063e9f38230",
+    "flagged": true,
+    "note": "FLAGGED. The companion copies this file to /app/canonical.py. The instrument pin covers these bytes. There is no second encoder."
+  },
   "instruments": [
     {
-      "id": "physical.covariance_propagate@1.0.0",
+      "id": "physical.covariance_propagate@1.0.1",
       "name": "physical.covariance_propagate",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "source": "src/odsp/instruments/covariance.py",
-      "source_sha256": "70a8fc28604cc351f077435bf6fab5363f9b59cab4c402ec8d255bf565769f6e",
+      "source_sha256": "1af3d24765a5dc4a39293b93f792f14ab5c673bc3b5c47acd8dd56ccf9ceeaad",
+      "canonical_sha256": "cc05dc27bdc5e243e60a5303fa4c889c73644316dc0ef0c3e1c17063e9f38230",
       "input_schema": "odsp.geographic_capture.v1",
       "capture_type": "geo.metrology",
       "models": ["identity", "scale_half"],
-      "note": "Internal pin. Not extracted from the pilot. scale_half is a verification model (H = 0.5 I), not a pilot calibration. Source hash updated when the duplicate canonical encoder was removed; version 1.0.0 and the propagation are unchanged."
+      "flagged": true,
+      "note": "FLAGGED pin change. Version bumped from 1.0.0 to 1.0.1 because the companion ships canonical.py and the pin now covers those bytes. Propagation is unchanged. Internal pin, not a pilot calibration. scale_half is a verification model (H = 0.5 I)."
     }
   ]
 }

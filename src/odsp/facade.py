@@ -249,9 +249,12 @@ class Facade:
             "admitted": stored["status"] == "admitted",
         }
 
-    def _tool_plan_admit(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        plan_id = self._digest(arguments.get("plan_id"))
-        supplied = self._digest(arguments.get("digest"))
+    def admit_plan(self, plan_id: str, digest: str) -> dict[str, Any]:
+        """Operator CLI only. Not an MCP tool and not reachable from `call`."""
+        if not self.policy.has("plan.admit"):
+            raise Refusal(MISSING_GRANT, "The bound principal does not hold that grant.")
+        plan_id = self._digest(plan_id)
+        supplied = self._digest(digest)
         if plan_id != supplied:
             raise Refusal(DIGEST_MISMATCH, "Admitted digest does not match the plan id.")
         plan = self.store.get_plan(plan_id)
@@ -265,7 +268,7 @@ class Facade:
         self.store.audit(
             principal_id=self.policy.principal_id,
             kind="admission",
-            tool="plan_admit",
+            tool="operator.admit",
             code=None,
             subject_digest=plan_id,
             detail={"replay": receipt["replay"], "admitted_by": receipt["admitted_by"]},

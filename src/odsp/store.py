@@ -9,6 +9,7 @@ path: digests are hex identifiers, and the blob path is derived from that hex.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import secrets
@@ -20,11 +21,15 @@ from typing import Any
 
 from odsp.canonical import canonical_bytes, sha256_digest
 from odsp.instruments.covariance import validate_capture
+from odsp.isolation import INSTRUMENT_TIMEOUT_SECONDS, PROBE_TIMEOUT_SECONDS
 from odsp.refusals import ATTEMPT_CONFLICT, ATTEMPT_LIMIT, DIGEST_MISMATCH, INVALID_ARGUMENT, NOT_FOUND, Refusal, STORE_UNSAFE
 
 _DIGEST = __import__("re").compile(r"^sha256:([0-9a-f]{64})$")
 MAX_ATTEMPTS_PER_PLAN = 8
-CLAIM_TTL_SECONDS = 30
+# The CPU rlimit does not bound wall time. A claim with no recorded owner is
+# eligible for takeover only after twice the probe-plus-instrument ceiling,
+# plus margin. A recorded live owner is never taken over, however old the claim.
+CLAIM_TTL_SECONDS = 2 * (PROBE_TIMEOUT_SECONDS + INSTRUMENT_TIMEOUT_SECONDS) + 10
 
 
 class JournalError(Exception):
@@ -35,9 +40,66 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _claim_stamp() -> str:
+    """Unique claim id. Second resolution would let a same-second takeover keep the old owner's finish key."""
+    instant = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return instant + "." + secrets.token_hex(4)
+
+
+def _parse_stamp(created_at: str) -> datetime:
+    if len(created_at) >= 20 and created_at[19] == "Z":
+        stamp = created_at[:20]
+    elif len(created_at) >= 27 and created_at[19] == ".":
+        stamp = created_at[:19] + "Z"
+    else:
+        raise ValueError(created_at)
+    return datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
 def _claim_expired(created_at: str) -> bool:
-    created = datetime.strptime(created_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    return datetime.now(timezone.utc) - created > timedelta(seconds=CLAIM_TTL_SECONDS)
+    return datetime.now(timezone.utc) - _parse_stamp(created_at) > timedelta(seconds=CLAIM_TTL_SECONDS)
+
+
+def process_start(pid: int) -> str | None:
+    """Boot-relative start time from /proc/<pid>/stat field 22, or None if gone."""
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    close = raw.rfind(")")
+    if close < 0:
+        return None
+    fields = raw[close + 2 :].split()
+    if len(fields) <= 19 or not fields[19].isdigit():
+        return None
+    return fields[19]
+
+
+def _claim_detail() -> dict[str, Any]:
+    pid = os.getpid()
+    start = process_start(pid)
+    detail: dict[str, Any] = {"phase": "claimed", "owner_pid": pid}
+    if start is not None:
+        detail["owner_start"] = start
+    return detail
+
+
+def _identity_known(detail: dict[str, Any]) -> bool:
+    pid = detail.get("owner_pid")
+    start = detail.get("owner_start")
+    return (
+        not isinstance(pid, bool)
+        and isinstance(pid, int)
+        and pid > 0
+        and isinstance(start, str)
+        and start.isdigit()
+    )
+
+
+def owner_alive(detail: dict[str, Any]) -> bool:
+    if not _identity_known(detail):
+        return False
+    return process_start(detail["owner_pid"]) == detail["owner_start"]
 
 
 def _reject_symlink_chain(path: Path) -> None:
@@ -190,12 +252,7 @@ class Store:
         bound_principal: str | None,
         retained_by: str,
     ) -> dict[str, Any]:
-        path = self.blob_path(digest)
-        if path.parent.is_symlink() or path.is_symlink():
-            raise Refusal(STORE_UNSAFE, "A store path is a symlink.")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(path.parent, 0o700)
-        self._write_blob_atomic(path, body)
+        self._publish_blob(self.hex_digest(digest), body)
         retained_at = _now()
         receipt = {
             "schema": "odsp.receipt.v1",
@@ -359,10 +416,11 @@ class Store:
         when that attempt already finished, or ("wait", None) when another
         caller owns a live claim. IntegrityError from a lost insert is a wait
         or a replay, never a second execution. A plan may have at most
-        MAX_ATTEMPTS_PER_PLAN distinct attempt keys. A claim still marked
-        claimed after CLAIM_TTL_SECONDS can be taken over.
+        MAX_ATTEMPTS_PER_PLAN distinct attempt keys. A claim whose recorded
+        owner is still alive is never taken over. A dead owner is. A claim
+        with no owner identity is taken over only after CLAIM_TTL_SECONDS.
         """
-        now = _now()
+        now = _claim_stamp()
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
@@ -385,7 +443,7 @@ class Store:
                             INSERT INTO runs (attempt_key, plan_digest, principal_id, status, result_digest, detail, created_at)
                             VALUES (?, ?, ?, 'claimed', NULL, ?, ?)
                             """,
-                            (attempt_key, plan_digest, principal_id, canonical_bytes({"phase": "claimed"}).decode("ascii"), now),
+                            (attempt_key, plan_digest, principal_id, canonical_bytes(_claim_detail()).decode("ascii"), now),
                         )
                     except sqlite3.IntegrityError:
                         self._db.rollback()
@@ -398,15 +456,30 @@ class Store:
                 if row["status"] in {"succeeded", "failed"}:
                     self._db.rollback()
                     return ("replay", None)
-                if _claim_expired(row["created_at"]):
-                    self._db.execute(
-                        "UPDATE runs SET created_at = ? WHERE attempt_key = ? AND status = 'claimed'",
-                        (now, attempt_key),
-                    )
-                    self._db.commit()
-                    return ("execute", now)
-                self._db.rollback()
-                return ("wait", None)
+                try:
+                    detail = json.loads(row["detail"])
+                except json.JSONDecodeError:
+                    detail = {}
+                if not isinstance(detail, dict):
+                    detail = {}
+                if owner_alive(detail):
+                    self._db.rollback()
+                    return ("wait", None)
+                if not _identity_known(detail) and not _claim_expired(row["created_at"]):
+                    self._db.rollback()
+                    return ("wait", None)
+                cursor = self._db.execute(
+                    """
+                    UPDATE runs SET created_at = ?, detail = ?
+                    WHERE attempt_key = ? AND status = 'claimed'
+                    """,
+                    (now, canonical_bytes(_claim_detail()).decode("ascii"), attempt_key),
+                )
+                if cursor.rowcount != 1:
+                    self._db.rollback()
+                    return ("wait", None)
+                self._db.commit()
+                return ("execute", now)
             except Refusal:
                 raise
             except sqlite3.IntegrityError:
@@ -537,6 +610,7 @@ class Store:
     ) -> None:
         ts = _now()
         encoded = canonical_bytes(detail).decode("ascii")
+        offset: int | None = None
         with self._lock:
             try:
                 self._db.execute("BEGIN IMMEDIATE")
@@ -558,15 +632,21 @@ class Store:
                     "subject_digest": subject_digest,
                     "detail": detail,
                 }
-                self._append_jsonl(event)
-                self._db.commit()
+                offset = self._append_jsonl(event)
+                self._commit_audit()
             except Exception as exc:
                 self._db.rollback()
+                if offset is not None:
+                    self._truncate_jsonl(offset)
                 raise JournalError("audit journal write failed") from exc
 
-    def _append_jsonl(self, event: dict[str, Any]) -> None:
+    def _commit_audit(self) -> None:
+        self._db.commit()
+
+    def _append_jsonl(self, event: dict[str, Any]) -> int:
         line = canonical_bytes(event) + b"\n"
         fd = os.open(self.jsonl_path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o644)
+        start = 0
         try:
             start = os.lseek(fd, 0, os.SEEK_END)
             written = 0
@@ -577,13 +657,22 @@ class Store:
                     raise OSError("short audit write")
                 written += count
             os.fsync(fd)
+            return start
         except Exception:
             try:
                 os.ftruncate(fd, start)
                 os.fsync(fd)
-            except (OSError, UnboundLocalError):
+            except OSError:
                 pass
             raise
+        finally:
+            os.close(fd)
+
+    def _truncate_jsonl(self, offset: int) -> None:
+        fd = os.open(self.jsonl_path, os.O_RDWR)
+        try:
+            os.ftruncate(fd, offset)
+            os.fsync(fd)
         finally:
             os.close(fd)
 
@@ -601,16 +690,62 @@ class Store:
                 return False
         return True
 
-    def _write_blob_atomic(self, path: Path, body: bytes) -> None:
-        if path.is_symlink():
-            raise Refusal(STORE_UNSAFE, "A store path is a symlink.")
-        if path.exists():
-            existing = path.read_bytes()
+    def _publish_blob(self, hex_id: str, body: bytes) -> None:
+        """Publish through directory fds opened with O_DIRECTORY|O_NOFOLLOW.
+
+        A blobs/ symlink swapped in after startup fails this open instead of
+        being followed.
+        """
+        root_fd = self._open_dir(None, os.fspath(self.root))
+        try:
+            blobs_fd = self._open_dir(root_fd, "blobs")
+            try:
+                shard_fd = self._open_or_mkdir(blobs_fd, hex_id[:2])
+                try:
+                    self._place_blob(shard_fd, hex_id[2:], body)
+                    os.fsync(shard_fd)
+                finally:
+                    os.close(shard_fd)
+                os.fsync(blobs_fd)
+            finally:
+                os.close(blobs_fd)
+        finally:
+            os.close(root_fd)
+
+    def _open_dir(self, dir_fd: int | None, name: str) -> int:
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        try:
+            if dir_fd is None:
+                return os.open(name, flags)
+            return os.open(name, flags, dir_fd=dir_fd)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise Refusal(STORE_UNSAFE, "A store path is a symlink.") from exc
+            raise
+
+    def _open_or_mkdir(self, parent: int, name: str) -> int:
+        try:
+            fd = self._open_dir(parent, name)
+        except FileNotFoundError:
+            fd = None
+        if fd is None:
+            try:
+                os.mkdir(name, 0o700, dir_fd=parent)
+            except FileExistsError:
+                pass
+            fd = self._open_dir(parent, name)
+        os.fchmod(fd, 0o700)
+        return fd
+
+    def _place_blob(self, dir_fd: int, name: str, body: bytes) -> None:
+        existing = self._read_at(dir_fd, name)
+        if existing is not None:
             if existing != body:
                 raise Refusal(DIGEST_MISMATCH, "Content address already stores different bytes.")
             return
-        tmp = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
-        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        tmp = f".{name}.{secrets.token_hex(8)}.tmp"
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+        fd = os.open(tmp, flags, 0o644, dir_fd=dir_fd)
         try:
             written = 0
             while written < len(body):
@@ -618,31 +753,48 @@ class Store:
                 if count <= 0:
                     raise OSError("short blob write")
                 written += count
+            os.fchmod(fd, 0o444)
             os.fsync(fd)
         except Exception:
             os.close(fd)
-            os.unlink(tmp)
+            os.unlink(tmp, dir_fd=dir_fd)
             raise
         os.close(fd)
-        os.chmod(tmp, 0o444)
         try:
-            os.link(tmp, path)
+            os.link(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         except FileExistsError:
-            os.unlink(tmp)
-            existing = path.read_bytes()
+            os.unlink(tmp, dir_fd=dir_fd)
+            existing = self._read_at(dir_fd, name)
             if existing != body:
                 raise Refusal(DIGEST_MISMATCH, "Content address already stores different bytes.")
             return
         except Exception:
-            if tmp.exists():
-                os.unlink(tmp)
+            try:
+                os.unlink(tmp, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
             raise
-        os.unlink(tmp)
-        dirfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        os.unlink(tmp, dir_fd=dir_fd)
+
+    def _read_at(self, dir_fd: int, name: str) -> bytes | None:
         try:
-            os.fsync(dirfd)
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise Refusal(STORE_UNSAFE, "A store path is a symlink.") from exc
+            raise
+        try:
+            chunks: list[bytes] = []
+            while True:
+                block = os.read(fd, 1024 * 1024)
+                if not block:
+                    break
+                chunks.append(block)
+            return b"".join(chunks)
         finally:
-            os.close(dirfd)
+            os.close(fd)
 
     def _sweep_partial_blobs(self) -> None:
         blobs = self.root / "blobs"

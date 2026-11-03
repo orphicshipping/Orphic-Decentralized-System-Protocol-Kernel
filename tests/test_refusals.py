@@ -13,6 +13,7 @@ from odsp.refusals import (
     ACTUATION_FORBIDDEN,
     ATTEMPT_CONFLICT,
     BINDING_REJECTED,
+    CLOSED_SURFACE,
     DIGEST_MISMATCH,
     MISSING_GRANT,
     MODEL_SUPPLIED_ENDPOINT,
@@ -23,14 +24,13 @@ from odsp.refusals import (
     UNTRUSTED_IDENTITY,
     WRITE_FORBIDDEN,
 )
-from odsp.surface import KNOWN_GRANTS
+from odsp.surface import MODEL_GRANTS
 from tests.support import CAPTURE, INSTRUMENT, OdspTest, write_policy
 
 
 class RefusalMatrixTest(OdspTest):
     def test_missing_grant_on_admit_and_on_instrument(self) -> None:
-        grants = [grant for grant in KNOWN_GRANTS if grant != "plan.admit"]
-        model = self.world(grants=grants)
+        model = self.world(grants=list(MODEL_GRANTS))
         evidence_id = model.store.retain_observation(CAPTURE, operator_id="operator.local")["digest"]
         created = model.facade.call(
             "plan_create",
@@ -44,8 +44,11 @@ class RefusalMatrixTest(OdspTest):
             model.facade,
             "plan_admit",
             {"plan_id": created["plan_id"], "digest": created["digest"]},
-            MISSING_GRANT,
+            CLOSED_SURFACE,
         )
+        with self.assertRaises(Exception) as caught:
+            model.facade.admit_plan(created["plan_id"], created["digest"])
+        self.assertEqual(getattr(caught.exception, "code", None), MISSING_GRANT)
         bare = self.world("model.bare", grants=["plan.create", "evidence.read"], instruments=[])
         self.assert_refusal(
             bare.facade,
@@ -70,12 +73,9 @@ class RefusalMatrixTest(OdspTest):
             },
         )
         wrong = "sha256:" + ("ab" * 32)
-        self.assert_refusal(
-            world.facade,
-            "plan_admit",
-            {"plan_id": created["plan_id"], "digest": wrong},
-            DIGEST_MISMATCH,
-        )
+        with self.assertRaises(Exception) as caught:
+            self.operator_for(world).facade.admit_plan(created["plan_id"], wrong)
+        self.assertEqual(getattr(caught.exception, "code", None), DIGEST_MISMATCH)
         self.assert_refusal(
             world.facade,
             "capture_inspect",
@@ -201,7 +201,7 @@ class RefusalMatrixTest(OdspTest):
             {"plan_id": created["plan_id"], "attempt_key": "other-attempt"},
             PRINCIPAL_MISMATCH,
         )
-        self.operator_for(owner).facade.call("plan_admit", {"plan_id": created["plan_id"], "digest": created["digest"]})
+        self.operator_for(owner).facade.admit_plan(created["plan_id"], created["digest"])
         self.assert_refusal(
             other.facade,
             "run_submit",
@@ -243,8 +243,8 @@ class RefusalMatrixTest(OdspTest):
             {"instrument_id": INSTRUMENT, "evidence_ids": [evidence_id], "parameters": {"model": "scale_half"}},
         )
         operator = self.operator_for(world)
-        operator.facade.call("plan_admit", {"plan_id": first["plan_id"], "digest": first["digest"]})
-        operator.facade.call("plan_admit", {"plan_id": second["plan_id"], "digest": second["digest"]})
+        operator.facade.admit_plan(first["plan_id"], first["digest"])
+        operator.facade.admit_plan(second["plan_id"], second["digest"])
         world.facade.call("run_submit", {"plan_id": first["plan_id"], "attempt_key": "same-attempt"})
         self.assert_refusal(
             world.facade,

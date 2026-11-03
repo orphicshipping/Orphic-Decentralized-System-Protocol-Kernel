@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Orphic Systems
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Pinned instrument physical.covariance_propagate@1.0.0.
+"""Pinned instrument physical.covariance_propagate@1.0.1.
 
 Internal pin. This file was not extracted from the pilot corpus. The pilot
 repository was not readable from the build environment. `scale_half` is a
@@ -31,7 +31,7 @@ except ImportError:  # companion is started with python -I, so load the copied e
     canonical_bytes = _canonical.canonical_bytes
     digest_of = _canonical.digest_of
 
-INSTRUMENT_ID = "physical.covariance_propagate@1.0.0"
+INSTRUMENT_ID = "physical.covariance_propagate@1.0.1"
 CAPTURE_SCHEMA = "odsp.geographic_capture.v1"
 CAPTURE_TYPE = "geo.metrology"
 RESULT_SCHEMA = "odsp.result.v1"

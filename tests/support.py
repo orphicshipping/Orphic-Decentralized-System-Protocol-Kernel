@@ -12,10 +12,10 @@ from pathlib import Path
 from odsp.facade import Facade
 from odsp.policy import load_policy
 from odsp.store import Store
-from odsp.surface import KNOWN_GRANTS
+from odsp.surface import MODEL_GRANTS
 
 REPO = Path(__file__).resolve().parents[1]
-INSTRUMENT = "physical.covariance_propagate@1.0.0"
+INSTRUMENT = "physical.covariance_propagate@1.0.1"
 
 CAPTURE = {
     "schema": "odsp.geographic_capture.v1",
@@ -78,7 +78,7 @@ class OdspTest(unittest.TestCase):
             world.close()
 
     def world(self, principal: str = "model.survey", grants: list[str] | None = None, **kwargs: object) -> World:
-        chosen = list(KNOWN_GRANTS) if grants is None else grants
+        chosen = list(MODEL_GRANTS) if grants is None else grants
         world = World(principal, chosen, **kwargs)  # type: ignore[arg-type]
         self._worlds.append(world)
         return world
@@ -87,7 +87,7 @@ class OdspTest(unittest.TestCase):
         """A different principal that may admit the model's plans."""
         return self.world(
             "operator.admit",
-            grants=["plan.admit", "capabilities.list"],
+            grants=["plan.admit"],
             store=model.store,
             root=model.root,
         )
