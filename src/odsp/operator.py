@@ -26,6 +26,12 @@ def main(argv: list[str] | None = None) -> int:
     retain.add_argument("--evidence-root", required=True)
     retain.add_argument("--payload", required=True)
 
+    admit = sub.add_parser("admit")
+    admit.add_argument("--policy", required=True)
+    admit.add_argument("--evidence-root", required=True)
+    admit.add_argument("--plan-id", required=True)
+    admit.add_argument("--digest", required=True)
+
     resolve = sub.add_parser("review-resolve")
     resolve.add_argument("--policy", required=True)
     resolve.add_argument("--evidence-root", required=True)
@@ -47,6 +53,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         policy = load_policy(Path(args.policy))
         store = Store(Path(args.evidence_root))
+        if args.command == "admit":
+            facade = Facade(policy, store)
+            receipt = facade.admit_plan(args.plan_id, args.digest)
+            json.dump(
+                {"plan_id": receipt["plan_id"], "status": receipt["status"], "replay": receipt["replay"]},
+                sys.stdout,
+            )
+            sys.stdout.write("\n")
+            return 0
         if args.command == "retain":
             payload = json.loads(Path(args.payload).read_text(encoding="utf-8"))
             receipt = store.retain_observation(payload, operator_id=policy.operator_id)

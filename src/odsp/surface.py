@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-# tool name -> required grant
+# Model-facing MCP tools. Admission is not one of them.
 TOOLS: dict[str, str] = {
     "capabilities_list": "capabilities.list",
     "evidence_list": "evidence.read",
@@ -13,7 +13,6 @@ TOOLS: dict[str, str] = {
     "artifact_read": "artifact.read",
     "observe": "artifact.read",
     "plan_create": "plan.create",
-    "plan_admit": "plan.admit",
     "run_submit": "run.submit",
     "run_get": "run.read",
     "compare": "compare",
@@ -21,7 +20,15 @@ TOOLS: dict[str, str] = {
     "review_status": "review.read",
 }
 
-KNOWN_GRANTS = frozenset(TOOLS.values())
+# Operator CLI only. A launch policy may hold this grant only by itself.
+ADMIT_GRANT = "plan.admit"
+MODEL_GRANTS = frozenset(TOOLS.values())
+KNOWN_GRANTS = MODEL_GRANTS | frozenset({ADMIT_GRANT})
+
+# Shared with the facade so the published schema and the checks cannot drift.
+ATTEMPT_KEY_PATTERN = r"^[A-Za-z0-9._:-]{1,80}$"
+NOTE_PATTERN = r"^[A-Za-z0-9 .,;:()_+\-]{0,400}$"
+MAX_ARGUMENT_DEPTH = 32
 
 # Arguments the model is allowed to send. Screening still rejects hostile values.
 ALLOWED_ARGUMENTS: dict[str, frozenset[str]] = {
@@ -32,7 +39,6 @@ ALLOWED_ARGUMENTS: dict[str, frozenset[str]] = {
     "artifact_read": frozenset({"kind", "cursor", "limit"}),
     "observe": frozenset({"evidence_id"}),
     "plan_create": frozenset({"instrument_id", "evidence_ids", "parameters"}),
-    "plan_admit": frozenset({"plan_id", "digest"}),
     "run_submit": frozenset({"plan_id", "attempt_key"}),
     "run_get": frozenset({"attempt_key"}),
     "compare": frozenset({"left_id", "right_id"}),

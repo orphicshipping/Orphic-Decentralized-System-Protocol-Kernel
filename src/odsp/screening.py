@@ -27,6 +27,7 @@ from odsp.surface import (
     ALLOWED_ARGUMENTS,
     ENDPOINT_KEYS,
     IDENTITY_KEYS,
+    MAX_ARGUMENT_DEPTH,
     PATH_KEYS,
     TOOLS,
     WRITE_TOOLS,
@@ -56,7 +57,7 @@ def screen_arguments(tool: str, arguments: Any) -> dict[str, Any]:
         _reject_key(key)
         if key not in allowed:
             raise Refusal(UNEXPECTED_ARGUMENT, "Unexpected argument.")
-    _walk(arguments)
+    _walk(arguments, 0)
     return arguments
 
 
@@ -72,16 +73,18 @@ def _reject_key(key: str) -> None:
         raise Refusal(UNTRUSTED_IDENTITY, "Identity and grant fields in model arguments are ignored and refused.")
 
 
-def _walk(value: Any) -> None:
+def _walk(value: Any, depth: int) -> None:
+    if depth > MAX_ARGUMENT_DEPTH:
+        raise Refusal(INVALID_ARGUMENT, "Argument nesting is too deep.")
     if isinstance(value, Mapping):
         for key, item in value.items():
             if isinstance(key, str):
                 _reject_key(key)
-            _walk(item)
+            _walk(item, depth + 1)
         return
     if isinstance(value, (list, tuple)):
         for item in value:
-            _walk(item)
+            _walk(item, depth + 1)
         return
     if isinstance(value, str):
         _reject_string(value)

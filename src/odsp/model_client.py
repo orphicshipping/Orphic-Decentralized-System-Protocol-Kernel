@@ -80,7 +80,7 @@ class ModelClient:
         result = self.request(
             "initialize",
             {
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": "2025-06-18",
                 "capabilities": {},
                 "clientInfo": {"name": "odsp-internal-model", "version": "0.1.0"},
             },
@@ -116,25 +116,22 @@ class ModelClient:
 
     def _send(self, payload: dict[str, Any]) -> None:
         assert self.proc.stdin is not None
-        body = json.dumps(payload).encode("utf-8")
-        self.proc.stdin.write(f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body)
+        body = json.dumps(payload, separators=(",", ":"), allow_nan=False)
+        if "\n" in body or "\r" in body:
+            raise RuntimeError("stdio message contains a newline")
+        self.proc.stdin.write(body.encode("utf-8") + b"\n")
         self.proc.stdin.flush()
 
     def _recv(self) -> dict[str, Any]:
         assert self.proc.stdout is not None
-        headers: dict[str, str] = {}
-        while True:
-            line = self.proc.stdout.readline()
-            if line == b"":
-                stderr = b""
-                if self.proc.stderr is not None:
-                    stderr = self.proc.stderr.read()
-                raise RuntimeError(f"facade closed: {stderr.decode('utf-8', errors='replace')[:500]}")
-            if line in (b"\r\n", b"\n"):
-                break
-            decoded = line.decode("utf-8")
-            key, value = decoded.split(":", 1)
-            headers[key.strip().lower()] = value.strip()
-        length = int(headers["content-length"])
-        body = self.proc.stdout.read(length)
-        return json.loads(body.decode("utf-8"))
+        line = self.proc.stdout.readline()
+        if line == b"":
+            stderr = b""
+            if self.proc.stderr is not None and not self.proc.stderr.closed:
+                stderr = bytes(self._stderr)
+            raise RuntimeError(f"facade closed: {stderr.decode('utf-8', errors='replace')[:500]}")
+        if line.endswith(b"\r\n"):
+            line = line[:-2]
+        elif line.endswith(b"\n"):
+            line = line[:-1]
+        return json.loads(line.decode("utf-8"))

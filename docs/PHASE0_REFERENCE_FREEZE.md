@@ -23,7 +23,7 @@ Prerequisite for closing Phase 0: read access to the pilot repository, followed 
 
 ## Inventory taken from the owner brief
 
-The brief is the authority for what this internal service keeps. None of the rows below were confirmed against pilot source, because that source was not readable. Instrument versions in `src/odsp/pins.json` are internal pins (`pilot_commit` is JSON `null`). They are not checksums extracted from the pilot, and `physical.covariance_propagate@1.0.0` / model `scale_half` is not a pilot calibration.
+The brief is the authority for what this internal service keeps. None of the rows below were confirmed against pilot source, because that source was not readable. Instrument versions in `src/odsp/pins.json` are internal pins (`pilot_commit` is JSON `null`). They are not checksums extracted from the pilot, and `physical.covariance_propagate@1.0.1` / model `scale_half` is not a pilot calibration.
 
 | Brief item | Internal disposition |
 |---|---|
@@ -50,3 +50,5 @@ The brief names AGPL-3.0-or-later. No pilot `LICENSE` or `NOTICE` file was reada
 ## Owner step
 
 Tag the pilot revision this service should track, grant this repository's readers access to that tag, and then reconcile `src/odsp/pins.json` against the real instrument bytes. Until that happens, treat every pin here as internal.
+
+FLAGGED: `physical.covariance_propagate` is now `@1.0.1`. The propagation was not changed. The companion copies `src/odsp/canonical.py` into the sandbox, and `src/odsp/pins.json` hashes that file as well as the instrument. This is not a pilot pin and not a calibration change.

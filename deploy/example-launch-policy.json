@@ -8,13 +8,12 @@
     "capture.inspect",
     "artifact.read",
     "plan.create",
-    "plan.admit",
     "run.submit",
     "run.read",
     "compare",
     "review.request",
     "review.read"
   ],
-  "instruments": ["physical.covariance_propagate@1.0.0"],
+  "instruments": ["physical.covariance_propagate@1.0.1"],
   "compare": {"summary": "covariance_trace"}
 }

@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Orphic Systems
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Pinned instrument physical.covariance_propagate@1.0.0.
+"""Pinned instrument physical.covariance_propagate@1.0.1.
 
 Internal pin. This file was not extracted from the pilot corpus. The pilot
 repository was not readable from the build environment. `scale_half` is a
@@ -18,7 +18,20 @@ import math
 import sys
 from typing import Any
 
-INSTRUMENT_ID = "physical.covariance_propagate@1.0.0"
+try:
+    from odsp.canonical import canonical_bytes, digest_of
+except ImportError:  # companion is started with python -I, so load the copied encoder by its fixed path
+    import importlib.util
+
+    _spec = importlib.util.spec_from_file_location("canonical", "/app/canonical.py")
+    if _spec is None or _spec.loader is None:
+        raise
+    _canonical = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_canonical)
+    canonical_bytes = _canonical.canonical_bytes
+    digest_of = _canonical.digest_of
+
+INSTRUMENT_ID = "physical.covariance_propagate@1.0.1"
 CAPTURE_SCHEMA = "odsp.geographic_capture.v1"
 CAPTURE_TYPE = "geo.metrology"
 RESULT_SCHEMA = "odsp.result.v1"
@@ -27,22 +40,6 @@ MODELS = {"identity": 1.0, "scale_half": 0.5}
 _SOURCE_ID = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _CRS = __import__("re").compile(r"^EPSG:[1-9][0-9]{3,5}$")
 _EPOCH = __import__("re").compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
-
-
-def canonical_bytes(obj: Any) -> bytes:
-    return json.dumps(
-        obj,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=True,
-        allow_nan=False,
-    ).encode("utf-8")
-
-
-def digest_of(obj: Any) -> str:
-    import hashlib
-
-    return "sha256:" + hashlib.sha256(canonical_bytes(obj)).hexdigest()
 
 
 class CaptureRejected(ValueError):
@@ -185,7 +182,7 @@ def main() -> int:
             raise CaptureRejected("job is not an object")
         result = propagate(job)
     except (OSError, json.JSONDecodeError, CaptureRejected):
-        sys.stdout.write(json.dumps({"ok": False, "detail": "invalid_job"}))
+        sys.stdout.write(json.dumps({"ok": False, "origin": "instrument", "detail": "invalid_job"}))
         return 1
     sys.stdout.write(canonical_bytes(result).decode("ascii"))
     return 0

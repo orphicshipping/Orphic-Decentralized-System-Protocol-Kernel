@@ -12,11 +12,15 @@ from typing import Any
 from odsp import __version__
 from odsp.facade import Facade
 from odsp.policy import PolicyError, load_policy
-from odsp.refusals import Refusal
+from odsp.refusals import INTERNAL_ERROR, Refusal
 from odsp.store import Store
-from odsp.surface import ALLOWED_ARGUMENTS, TOOLS
+from odsp.surface import ALLOWED_ARGUMENTS, ATTEMPT_KEY_PATTERN, NOTE_PATTERN, TOOLS
 
-_PROTOCOL = "2024-11-05"
+# Newline-delimited JSON-RPC, one object per line. This is the revision the
+# stdio exchange in tests/test_mcp.py and tests/test_review_fixes.py speaks.
+_PROTOCOL = "2025-06-18"
+_MAX_MESSAGE_BYTES = 1_000_000
+_MAX_NESTING = 32
 _INSTRUCTIONS = (
     "Refusals are final. You cannot change the principal, grants, paths, endpoints, "
     "or policy. You cannot write canonical evidence, admit an observation, or actuate equipment."
@@ -58,7 +62,7 @@ def _schemas() -> dict[str, dict[str, Any]]:
             "additionalProperties": False,
             "required": ["instrument_id", "evidence_ids", "parameters"],
             "properties": {
-                "instrument_id": {"type": "string", "const": "physical.covariance_propagate@1.0.0"},
+                "instrument_id": {"type": "string", "const": "physical.covariance_propagate@1.0.1"},
                 "evidence_ids": {"type": "array", "minItems": 1, "maxItems": 1, "items": digest},
                 "parameters": {
                     "type": "object",
@@ -67,12 +71,6 @@ def _schemas() -> dict[str, dict[str, Any]]:
                     "properties": {"model": {"type": "string", "enum": ["identity", "scale_half"]}},
                 },
             },
-        },
-        "plan_admit": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["plan_id", "digest"],
-            "properties": {"plan_id": digest, "digest": digest},
         },
         "run_submit": {
             "type": "object",
@@ -87,7 +85,7 @@ def _schemas() -> dict[str, dict[str, Any]]:
             "type": "object",
             "additionalProperties": False,
             "required": ["attempt_key"],
-            "properties": {"attempt_key": {"type": "string"}},
+            "properties": {"attempt_key": {"type": "string", "pattern": ATTEMPT_KEY_PATTERN}},
         },
         "compare": {
             "type": "object",
@@ -99,7 +97,10 @@ def _schemas() -> dict[str, dict[str, Any]]:
             "type": "object",
             "additionalProperties": False,
             "required": ["subject_id"],
-            "properties": {"subject_id": digest, "note": {"type": "string", "maxLength": 400}},
+            "properties": {
+                "subject_id": digest,
+                "note": {"type": "string", "maxLength": 400, "pattern": NOTE_PATTERN},
+            },
         },
         "review_status": one("review_id"),
     }
@@ -114,7 +115,6 @@ def tool_descriptors() -> list[dict[str, Any]]:
         "artifact_read": "Page typed retained artifacts.",
         "observe": "Return a held, non-admitted projection of one artifact.",
         "plan_create": "Propose a plan over retained evidence. The plan is not admitted.",
-        "plan_admit": "Admit the exact plan digest. Requires the plan.admit grant.",
         "run_submit": "Run an admitted plan. The same attempt key is idempotent.",
         "run_get": "Read a prior run for this principal.",
         "compare": "Compare two retained results under the host covariance-trace policy.",
@@ -137,33 +137,48 @@ def tool_descriptors() -> list[dict[str, Any]]:
 
 
 def serve(facade: Facade, stdin: Any = None, stdout: Any = None) -> None:
-    reader = stdin if stdin is not None else sys.stdin.buffer
+    raw = stdin if stdin is not None else sys.stdin.buffer
     writer = stdout if stdout is not None else sys.stdout.buffer
+    reader = _LineReader(raw)
     descriptors = tool_descriptors()
     while True:
-        message = _read_message(reader)
-        if message is None:
+        try:
+            item = reader.line()
+        except Exception:
+            _write_message(writer, _err(None, -32700, "Parse error"))
+            continue
+        if item is None:
             return
-        response = _dispatch(facade, descriptors, message)
+        if item in {"too_large", "truncated"}:
+            _write_message(writer, _err(None, -32700, "Parse error"))
+            continue
+        try:
+            response = _handle_line(facade, descriptors, item)
+        except Exception:
+            _write_message(writer, _err(None, -32603, "Internal error"))
+            continue
         if response is not None:
-            _write_message(writer, response)
+            try:
+                _write_message(writer, response)
+            except Exception:
+                return
 
 
 def _dispatch(facade: Facade, descriptors: list[dict[str, Any]], message: dict[str, Any]) -> dict[str, Any] | None:
+    # A response has an id and no method. It is not a request, so it gets no reply.
+    if "method" not in message:
+        return None
     method = message.get("method")
     msg_id = message.get("id")
-    if method == "notifications/initialized" or (method or "").startswith("notifications/"):
+    if method == "notifications/initialized" or (isinstance(method, str) and method.startswith("notifications/")):
         return None
     if msg_id is None:
         return None
     if method == "initialize":
-        protocol = (message.get("params") or {}).get("protocolVersion", _PROTOCOL)
-        if protocol not in {_PROTOCOL, "2025-06-18"}:
-            protocol = _PROTOCOL
         return _ok(
             msg_id,
             {
-                "protocolVersion": protocol,
+                "protocolVersion": _PROTOCOL,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "odsp-internal", "version": __version__},
                 "instructions": _INSTRUCTIONS,
@@ -174,6 +189,8 @@ def _dispatch(facade: Facade, descriptors: list[dict[str, Any]], message: dict[s
     if method == "tools/list":
         return _ok(msg_id, {"tools": descriptors})
     if method == "tools/call":
+        if "params" in message and not isinstance(message["params"], dict):
+            return _err(msg_id, -32602, "Invalid params")
         params = message.get("params") or {}
         name = params.get("name")
         arguments = params.get("arguments") or {}
@@ -183,6 +200,19 @@ def _dispatch(facade: Facade, descriptors: list[dict[str, Any]], message: dict[s
             result = facade.call(name, arguments)
         except Refusal as refusal:
             return _ok(msg_id, _tool_error(refusal.as_dict()))
+        except Exception as exc:
+            try:
+                facade.store.audit(
+                    principal_id=facade.policy.principal_id,
+                    kind="refusal",
+                    tool=name,
+                    code=INTERNAL_ERROR,
+                    subject_digest=None,
+                    detail={"exception": type(exc).__name__},
+                )
+            except Exception:
+                pass
+            return _err(msg_id, -32603, "Internal error")
         return _ok(msg_id, _tool_ok(result))
     return _err(msg_id, -32601, "Method not found")
 
@@ -205,33 +235,91 @@ def _err(msg_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
 
 
-def _read_message(reader: Any) -> dict[str, Any] | None:
-    headers: dict[str, str] = {}
-    while True:
-        line = reader.readline()
-        if line == b"":
-            return None
-        if line in (b"\r\n", b"\n"):
-            break
-        decoded = line.decode("utf-8", errors="replace")
-        if ":" not in decoded:
+class _LineReader:
+    def __init__(self, raw: Any) -> None:
+        self.raw = raw
+        self.buf = b""
+
+    def line(self) -> bytes | str | None:
+        limit = _MAX_MESSAGE_BYTES
+        while b"\n" not in self.buf:
+            if len(self.buf) > limit:
+                self._discard_through_newline()
+                return "too_large"
+            # read1 returns whatever is already available. read(n) would wait
+            # until n bytes or EOF, which deadlocks a line-oriented client.
+            chunk = self.raw.read1(min(65536, limit + 1 - len(self.buf)))
+            if not chunk:
+                if not self.buf:
+                    return None
+                self.buf = b""
+                return "truncated"
+            self.buf += chunk
+        line, self.buf = self.buf.split(b"\n", 1)
+        if len(line) > limit:
+            return "too_large"
+        if line.endswith(b"\r"):
+            line = line[:-1]
+        return line
+
+    def _discard_through_newline(self) -> None:
+        while b"\n" not in self.buf:
+            chunk = self.raw.read1(65536)
+            if not chunk:
+                self.buf = b""
+                return
+            self.buf = (self.buf + chunk)[-65536:]
+        _prefix, self.buf = self.buf.split(b"\n", 1)
+
+
+def _handle_line(facade: Facade, descriptors: list[dict[str, Any]], line: bytes) -> dict[str, Any] | None:
+    try:
+        text = line.decode("utf-8")
+    except UnicodeError:
+        return _err(None, -32700, "Parse error")
+    if text.strip() == "":
+        return None
+    if _nesting_depth(text) > _MAX_NESTING:
+        return _err(None, -32700, "Parse error")
+    try:
+        message = json.loads(text)
+    except (json.JSONDecodeError, RecursionError, ValueError):
+        return _err(None, -32700, "Parse error")
+    if isinstance(message, list) or not isinstance(message, dict):
+        return _err(None, -32600, "Invalid Request")
+    return _dispatch(facade, descriptors, message)
+
+
+def _nesting_depth(text: str) -> int:
+    depth = 0
+    maximum = 0
+    in_string = False
+    escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
             continue
-        key, value = decoded.split(":", 1)
-        headers[key.strip().lower()] = value.strip()
-    if "content-length" not in headers:
-        return None
-    length = int(headers["content-length"])
-    if length < 0 or length > 1_000_000:
-        return None
-    body = reader.read(length)
-    if len(body) != length:
-        return None
-    return json.loads(body.decode("utf-8"))
+        if char == '"':
+            in_string = True
+        elif char in "{[":
+            depth += 1
+            if depth > maximum:
+                maximum = depth
+        elif char in "}]":
+            depth = max(0, depth - 1)
+    return maximum
 
 
 def _write_message(writer: Any, payload: dict[str, Any]) -> None:
-    body = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    writer.write(f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body)
+    body = json.dumps(payload, separators=(",", ":"), allow_nan=False)
+    if "\n" in body or "\r" in body:
+        raise RuntimeError("stdio message contains a newline")
+    writer.write(body.encode("utf-8") + b"\n")
     writer.flush()
 
 

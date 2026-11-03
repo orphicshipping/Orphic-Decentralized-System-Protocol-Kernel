@@ -1,0 +1,8 @@
+{
+  "schema": "odsp.launch_policy.v1",
+  "principal_id": "operator.admit",
+  "operator_id": "operator.local",
+  "grants": ["plan.admit"],
+  "instruments": ["physical.covariance_propagate@1.0.1"],
+  "compare": {"summary": "covariance_trace"}
+}

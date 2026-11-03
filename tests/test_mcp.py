@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import sys
 import time
 
 from odsp.surface import TOOLS
@@ -45,7 +47,7 @@ class McpClientTest(OdspTest):
                 "plan_admit",
                 {"plan_id": created["plan_id"], "digest": "sha256:" + ("ab" * 32)},
             )
-            self.assertEqual(mismatch["code"], "digest_mismatch")
+            self.assertEqual(mismatch["code"], "closed_surface")
             path = client.call("evidence_get", {"evidence_id": "/etc/passwd"})
             self.assertEqual(path["code"], "model_supplied_path")
             endpoint = client.call(
@@ -63,8 +65,45 @@ class McpClientTest(OdspTest):
             self.assertEqual(actuate["code"], "actuation_forbidden")
             identity = client.call("capabilities_list", {"agent_id": "spoofed", "owner": "spoofed"})
             self.assertEqual(identity["code"], "untrusted_identity_field")
-            admitted = client.call("plan_admit", {"plan_id": created["plan_id"], "digest": created["digest"]})
-            self.assertEqual(admitted["status"], "admitted")
+            self_admit = client.call("plan_admit", {"plan_id": created["plan_id"], "digest": created["digest"]})
+            self.assertEqual(self_admit["code"], "closed_surface")
+            operator = self.operator_for(world)
+            operator_client = ModelClient.launch(
+                policy=operator.policy_path,
+                evidence_root=world.store.root,
+                pythonpath=str(REPO / "src"),
+            )
+            try:
+                still_closed = operator_client.call(
+                    "plan_admit",
+                    {"plan_id": created["plan_id"], "digest": created["digest"]},
+                )
+                self.assertEqual(still_closed["code"], "closed_surface")
+                self.assertNotIn("plan_admit", operator_client.list_tools())
+            finally:
+                operator_client.close()
+            admitted = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "odsp.operator",
+                    "admit",
+                    "--policy",
+                    str(operator.policy_path),
+                    "--evidence-root",
+                    str(world.store.root),
+                    "--plan-id",
+                    created["plan_id"],
+                    "--digest",
+                    created["digest"],
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(REPO / "src")},
+            )
+            self.assertEqual(admitted.returncode, 0, admitted.stderr)
+            self.assertEqual(json.loads(admitted.stdout)["status"], "admitted")
             run = client.call("run_submit", {"plan_id": created["plan_id"], "attempt_key": "mcp-1"})
             self.assertEqual(run["status"], "succeeded")
             self.assertFalse(run["admitted_as_evidence"])

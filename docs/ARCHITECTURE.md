@@ -28,13 +28,19 @@ Blobs are write-once. Admissions, runs, refusals, and reviews are appended to SQ
 
 Capture `odsp.geographic_capture.v1`, type `geo.metrology`: source identity, EPSG code, UTC epoch, and up to 32 stations with a 3-vector mean (metres) and a symmetric 3×3 covariance (metres squared).
 
-Instrument `physical.covariance_propagate@1.0.0` binds exactly one such capture. The plan selects `identity` (H = I) or `scale_half` (H = 0.5 I). The companion returns y = H x and P' = H P Hᵀ. The kernel retains that result. It does not recompute the propagation in-process and stamp a pass. `scale_half` is an internal verification model. It is not a pilot calibration. See `docs/PHASE0_REFERENCE_FREEZE.md`.
+Instrument `physical.covariance_propagate@1.0.1` binds exactly one such capture. The plan selects `identity` (H = I) or `scale_half` (H = 0.5 I). The companion returns y = H x and P' = H P Hᵀ. The kernel retains that result. It does not recompute the propagation in-process and stamp a pass. `scale_half` is an internal verification model. It is not a pilot calibration. See `docs/PHASE0_REFERENCE_FREEZE.md`.
 
 ## Closed MCP tools
 
-`capabilities_list`, `evidence_list`, `evidence_get`, `capture_inspect`, `artifact_read`, `observe`, `plan_create`, `plan_admit`, `run_submit`, `run_get`, `compare`, `review_request`, `review_status`.
+`capabilities_list`, `evidence_list`, `evidence_get`, `capture_inspect`, `artifact_read`, `observe`, `plan_create`, `run_submit`, `run_get`, `compare`, `review_request`, `review_status`.
 
-`plan_create` stores a proposed plan whose digest includes the bound principal. `plan_admit` requires the `plan.admit` grant and the exact digest. The admitter may be a second launch (an operator principal) sharing the evidence root. `run_submit` runs only an admitted plan, and only for the principal that created it. The same `attempt_key` returns the same run and does not execute again.
+`plan_admit` is not on this surface. Admission is `python -m odsp.operator admit`. The policy loader rejects any policy that grants `plan.admit` together with `plan.create` or any other model grant, so a model-facing policy cannot also be an admission policy. `admit` still requires the exact digest and a principal other than the one that created the plan (`self_admission_forbidden` otherwise). `deploy/example-launch-policy.json` does not grant `plan.admit`. `deploy/example-operator-policy.json` grants only `plan.admit`. `run_submit` runs only an admitted plan, and only for the principal that created it.
+
+This split is not fully fixed. A process with the same uid that can read the operator policy can launch `odsp.operator admit` on the same evidence root and admit a plan it created under another policy file. The kernel does not have a uid boundary between the model and the operator. That residual is the same-uid shell.
+
+An attempt key is claimed with one atomic insert before the instrument starts. The claim records the owner's pid and the boot-relative start time from `/proc/<pid>/stat`. Concurrent callers with that key wait and then replay the single execution. A lost insert (`IntegrityError`) is the same replay, not a second execution. A plan may have at most 8 distinct attempt keys. A live owner is never taken over, however long the run has been claimed. A dead owner (pid gone, or the same pid with a different start time) is taken over. A claim that has no owner identity is taken over only after `CLAIM_TTL_SECONDS`, which is twice the probe-plus-instrument wall-clock ceiling plus margin. The 5 CPU-second rlimit does not bound wall time. Repeating `admit` for the same digest is one admission row.
+
+Stdio is newline-delimited JSON-RPC: one JSON object per line, no embedded newlines, no `Content-Length` framing. The exchange tested in `tests/test_review_fixes.py` negotiates protocol version `2025-06-18`. A bad line, a non-object, a batch, or excessive nesting returns a JSON-RPC error and the server keeps reading.
 
 `compare` reads two retained results and reports per-station covariance traces under the host policy `covariance_trace`. The model does not supply the comparison expression.
 
@@ -52,15 +58,23 @@ Final refusal codes the model must not treat as retryable transport errors:
 | `write_forbidden` | A tool that would write evidence or resolve a review. |
 | `actuation_forbidden` | Shell, skill, workflow, or equipment actuation. |
 | `untrusted_identity_field` | `agent_id`, `owner`, `principal_id`, or `grants` in the arguments. |
-| `isolation_unavailable` | The companion namespace cannot be shown. Nothing is retained. |
+| `isolation_unavailable` | The companion namespace cannot be shown, including a helper or mount failure. Nothing is retained and the attempt key is not consumed. |
+| `self_admission_forbidden` | The principal that created the plan called `odsp.operator admit`. |
+| `journal_unavailable` | The audit journal could not be written. The instrument is not started, or a result already computed is not retained. |
+| `attempt_limit` | The plan already has 8 distinct attempt keys. |
+| `internal_error` | An unexpected exception. It is audited as its type name. The model does not receive a traceback. |
 
 ## Companion isolation
 
-Every `run_submit` first runs a probe in a new user, mount, pid, and net namespace. The probe must be uid 0 inside that user namespace, pid 1, see only `lo`, fail to write `/usr`, and fail to see host canary paths. The instrument process is a second companion. Its environment is an allowlist. The private root bind-mounts `/usr`, `/lib`, and `/lib64` read-only so the interpreter can start, and does not mount the evidence store, the home directory, or the repository. The job is a copy of the retained capture, not a host path.
+Every `run_submit` writes an audit intent, claims the attempt, then runs a probe in a new user, mount, pid, and net namespace. The probe must be uid 0 inside that user namespace, pid 1, see only `lo`, fail to create a file under `/usr`, show `CapEff` and `CapBnd` clear, have `NoNewPrivs` set, and fail to see host canary paths. Canaries live under a mode `0700` directory in the evidence root and use random names. A second companion then runs the instrument. `unshare --kill-child` plus killing the process group is what a timeout uses, so the child does not stay behind. The companion `pivot_root`s into a minimal read-only root: the running `pythonX.Y` (from `sys.version_info`), its standard library, and the loader and libraries those need (`libc`, `libm`, `libz`, `libexpat`, `libcrypto`). Missing interpreter paths fail closed. It does not mount the rest of `/usr`, the evidence store, the home directory, or the repository. The job is a copy of the retained capture. Resource limits are 5 CPU seconds, 512 MiB address space, 16 MiB file size, and 16 processes. A second audit record is written before the result blob is published. If either audit write fails, the result is not retained.
 
-If any of that is unavailable, the run is refused with `isolation_unavailable`. There is no in-process fallback.
+Helper and mount failures are `isolation_unavailable` even when the requested entrypoint is the instrument. Only an instrument result marked `origin: instrument` is a worker failure.
 
-A dedicated companion rootfs, instead of the host interpreter tree, is an owner decision. This boundary is a namespace and chroot for a pinned script, not a VM.
+If pivot, capability drop, or the minimal root cannot be built, the run is refused. There is no in-process fallback.
+
+Seccomp is not applied. It is BLOCKED on a reviewed syscall allowlist for this CPython build. A guessed filter would either break the instrument or look tighter than it is. No new package is added for it.
+
+This boundary is a user namespace and a pivot_root, not a VM. The interpreter and the standard library are still the host's files, mounted read-only.
 
 ## Stream transport (stubbed)
 
@@ -78,6 +92,8 @@ Stdio is the only transport that starts. A private stream would work as follows,
 ```sh
 python3 -m odsp.operator retain --policy deploy/example-launch-policy.json \
   --evidence-root /var/odsp/evidence --payload capture.json
+python3 -m odsp.operator admit --policy deploy/example-operator-policy.json \
+  --evidence-root /var/odsp/evidence --plan-id sha256:... --digest sha256:...
 python3 -m odsp.operator review-resolve --policy POLICY --evidence-root ROOT \
   --review-id sha256:... --outcome accepted --note "checked"
 python3 -m odsp.operator audit --policy POLICY --evidence-root ROOT
@@ -85,23 +101,24 @@ scripts/odsp-launch POLICY EVIDENCE_ROOT
 scripts/qualify.sh
 ```
 
-The evidence root and the launch policy stay outside the model. `deploy/example-launch-policy.json` is a sample, not a production binding. It includes `plan.admit` so a single principal can complete the qualification flow. A production model policy can omit `plan.admit` and a second operator launch can admit the digest.
+The evidence root and the launch policy stay outside the model. `deploy/example-launch-policy.json` is a model principal and does not include `plan.admit`. Admission uses `deploy/example-operator-policy.json`, which grants only `plan.admit`, on the same evidence root. `scripts/odsp-launch` runs `python3 -I -P` after `cd /`, so a package named `odsp` in the caller's working directory cannot shadow the server. Same-uid access to that operator policy is still enough to admit; see the closed-tool section.
 
 ## Phase status
 
 | Phase | Status |
 |---|---|
 | 0 Reference freeze | PARTIAL. Inventory is in `docs/PHASE0_REFERENCE_FREEZE.md`. Pilot SHA is BLOCKED (no read access). |
-| 1 Kernel and facade | Implemented: geographic capture inspect, physical covariance plan, admit, isolated run, retain. |
-| 2 Closed MCP surface | Implemented: the tool list above, reference client `odsp.model_client`, refusal tests. |
+| 1 Kernel and facade | Geographic capture inspect, cross-principal admit, isolated covariance run, retain. An intent audit is written before spawn and again before the result blob. |
+| 2 Closed MCP surface | Twelve model tools, newline-delimited JSON-RPC at protocol `2025-06-18`, and the reference client. `plan_admit` is operator-only (`odsp.operator admit`) and is not listed. Admission separation is PARTIAL: the loader rejects a policy that mixes `plan.admit` with model grants, and the creating principal cannot admit, but a same-uid process that can read the operator policy can still admit. |
 | 3 Remaining domains | Not started. Needs Phase 0 closed so further pins can be taken from the pilot rather than invented. Molecular / Cantera, polymer, and fluid paths are not included. |
 | 4 Operator durability | Not started. No checkpoint/restore and no separate operator view beyond the journal CLI. |
 
 ## Owner decisions and steps
 
 1. Grant read access to `orphicsystems/Orphic-Decentralized-Systems-Protocol` and tag the revision to extract. Reconcile pins after that. Do not treat `scale_half` as a pilot calibration.
-2. Choose, per launch, whether the model principal holds `plan.admit` or only an operator principal does.
+2. Keep `plan.admit` on a principal that does not create the plans, and keep that grant alone in the operator policy. The sample split is `model.survey` (MCP) and `operator.admit` (`odsp.operator admit`). The code refuses self-admission and refuses a policy that mixes `plan.admit` with any model grant. PARTIAL: a same-uid shell that can read `deploy/example-operator-policy.json` can still admit. This is not a uid separation.
 3. Approve a Cloudflare Access (or equivalent) subject-to-policy map before any stream is wired. Leave the stub unwired until then.
-4. Decide whether the companion should keep bind-mounting the host `/usr` tree or move to a dedicated rootfs.
-5. Choose the production evidence root and launch policy outside this repository.
-6. Phases 3 and 4 remain. Do not deploy this service and do not provision paid infrastructure for it.
+4. Seccomp for the companion is BLOCKED until there is a reviewed syscall allowlist for this CPython build. The companion already uses a minimal read-only root rather than all of `/usr`.
+5. FLAGGED pin: `physical.covariance_propagate` is `1.0.1`. Propagation is unchanged. The pin now covers `canonical.py`, which the companion copies into the sandbox. It is still an internal pin, not a pilot calibration.
+6. Choose the production evidence root and launch policy outside this repository. A plan allows 8 attempt keys. A live claim owner is never taken over. A claim with no recorded owner is eligible only after the wall-clock ceiling in `CLAIM_TTL_SECONDS` (currently 90).
+7. Phases 3 and 4 remain. Do not deploy this service and do not provision paid infrastructure for it.

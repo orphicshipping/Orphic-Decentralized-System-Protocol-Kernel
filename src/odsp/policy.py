@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from odsp.pins import pin_index
-from odsp.surface import KNOWN_GRANTS
+from odsp.surface import ADMIT_GRANT, KNOWN_GRANTS
 
 _ID = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
 
@@ -71,7 +71,10 @@ def _grant_set(value: object) -> frozenset[str]:
     unknown = [item for item in value if item not in KNOWN_GRANTS]
     if unknown:
         raise PolicyError("Launch policy grants a capability that is not on the closed surface.")
-    return frozenset(value)
+    grants = frozenset(value)
+    if ADMIT_GRANT in grants and grants != frozenset({ADMIT_GRANT}):
+        raise PolicyError("plan.admit cannot be combined with plan.create or any other model grant.")
+    return grants
 
 
 def _instrument_set(value: object) -> frozenset[str]:

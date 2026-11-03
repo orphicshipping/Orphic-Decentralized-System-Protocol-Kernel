@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import shutil
 import subprocess
 import tempfile
@@ -33,11 +34,16 @@ _ALLOWED_CHILD_ENV = frozenset(
         "PYTHONNOUSERSITE",
         "PYTHONDONTWRITEBYTECODE",
         "PYTHONSAFEPATH",
+        "PYTHONPATH",
         "HOME",
         "TMPDIR",
     }
 )
 _ROOT_ENTRIES = frozenset({"usr", "lib", "lib64", "tmp", "proc", "app"})
+_ZERO_CAP = "0000000000000000"
+# Wall-clock ceilings. The 5s CPU rlimit does not bound these.
+PROBE_TIMEOUT_SECONDS = 20
+INSTRUMENT_TIMEOUT_SECONDS = 20
 
 _PROBE = r"""
 import json, os
@@ -50,6 +56,9 @@ report = {
     "root_entries": sorted(os.listdir("/")),
     "usr_writable": False,
     "net_interfaces": [],
+    "cap_eff": "",
+    "cap_bnd": "",
+    "no_new_privs": "",
 }
 job = json.load(open("/app/job.json", encoding="utf-8"))
 for path in job.get("paths", []):
@@ -65,10 +74,17 @@ try:
 except OSError:
     report["net_interfaces"] = ["unreadable"]
 try:
-    open("/usr/odsp-write-probe", "w").close()
+    open("/usr/bin/odsp-write-probe", "w").close()
     report["usr_writable"] = True
 except OSError:
     report["usr_writable"] = False
+for line in open("/proc/self/status", encoding="utf-8"):
+    if line.startswith("CapEff:"):
+        report["cap_eff"] = line.split()[1]
+    elif line.startswith("CapBnd:"):
+        report["cap_bnd"] = line.split()[1]
+    elif line.startswith("NoNewPrivs:"):
+        report["no_new_privs"] = line.split()[1]
 json.dump(report, __import__("sys").stdout)
 """
 
@@ -85,7 +101,7 @@ def assert_isolated(canary_paths: list[str]) -> dict[str, Any]:
             files={"probe.py": _PROBE},
             job={"paths": canary_paths},
             entry="probe.py",
-            timeout=20,
+            timeout=PROBE_TIMEOUT_SECONDS,
         )
     except IsolationFailure as exc:
         raise Refusal(ISOLATION_UNAVAILABLE, "Companion isolation is unavailable.") from exc
@@ -96,12 +112,16 @@ def assert_isolated(canary_paths: list[str]) -> dict[str, Any]:
 
 def run_instrument(source: str, job: dict[str, Any], *, canary_paths: list[str]) -> dict[str, Any]:
     assert_isolated(canary_paths)
+    # The pin covers every file copied into the sandbox, including the encoder.
+    from odsp.pins import canonical_source
+
+    shipped_canonical = canonical_source()
     try:
         return _spawn(
-            files={"covariance.py": source},
+            files={"covariance.py": source, "canonical.py": shipped_canonical},
             job=job,
             entry="covariance.py",
-            timeout=20,
+            timeout=INSTRUMENT_TIMEOUT_SECONDS,
         )
     except IsolationFailure as exc:
         raise Refusal(ISOLATION_UNAVAILABLE, "Companion isolation is unavailable.") from exc
@@ -138,7 +158,23 @@ def _report_ok(report: dict[str, Any]) -> bool:
         return False
     if report.get("net_interfaces") != ["lo"]:
         return False
+    if report.get("cap_eff") != _ZERO_CAP or report.get("cap_bnd") != _ZERO_CAP:
+        return False
+    if report.get("no_new_privs") != "1":
+        return False
     return True
+
+
+def _kill_group(proc: subprocess.Popen[bytes]) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        proc.kill()
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=2)
 
 
 def _spawn(*, files: dict[str, str], job: dict[str, Any], entry: str, timeout: int) -> dict[str, Any]:
@@ -146,40 +182,54 @@ def _spawn(*, files: dict[str, str], job: dict[str, Any], entry: str, timeout: i
         raise Refusal(ISOLATION_UNAVAILABLE, "Companion isolation is unavailable.")
     root = tempfile.mkdtemp(prefix="odsp-ns-", dir="/tmp")
     payload = json.dumps({"root": root, "files": files, "job": job, "entry": entry}).encode("utf-8")
+    proc: subprocess.Popen[bytes] | None = None
     try:
+        proc = subprocess.Popen(
+            [
+                _UNSHARE,
+                "--user",
+                "--map-root-user",
+                "--mount",
+                "--pid",
+                "--fork",
+                "--kill-child",
+                "--net",
+                "--mount-proc",
+                _PYTHON,
+                "-I",
+                "-B",
+                str(_HELPER),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=_PARENT_ENV,
+            start_new_session=True,
+        )
         try:
-            proc = subprocess.run(
-                [
-                    _UNSHARE,
-                    "--user",
-                    "--map-root-user",
-                    "--mount",
-                    "--pid",
-                    "--fork",
-                    "--net",
-                    "--mount-proc",
-                    _PYTHON,
-                    "-I",
-                    "-B",
-                    str(_HELPER),
-                ],
-                input=payload,
-                capture_output=True,
-                timeout=timeout,
-                env=_PARENT_ENV,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            stdout_b, stderr_b = proc.communicate(payload, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            _kill_group(proc)
+            raise IsolationFailure("timeout") from exc
+        except OSError as exc:
+            _kill_group(proc)
             raise IsolationFailure(type(exc).__name__) from exc
-        stdout = proc.stdout.decode("utf-8", errors="replace")
+        stdout = stdout_b.decode("utf-8", errors="replace")
         parsed = _parse_object(stdout)
         if proc.returncode != 0:
-            if entry == "covariance.py" and parsed is not None and parsed.get("ok") is False:
+            # Helper and namespace failures use origin "helper", including a
+            # mount failure while the requested entry is the instrument.
+            # Only the instrument's own invalid output is a crash.
+            if parsed is not None and parsed.get("origin") == "instrument":
                 raise InstrumentCrashed(str(parsed.get("detail", "invalid_job"))[:120])
-            detail = stdout[:300] or proc.stderr.decode("utf-8", errors="replace")[:300]
+            detail = stdout[:300] or stderr_b.decode("utf-8", errors="replace")[:300]
             raise IsolationFailure(detail or f"exit {proc.returncode}")
         if parsed is None:
             raise IsolationFailure("companion output was not json")
         return parsed
     finally:
+        if proc is not None:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None and not stream.closed:
+                    stream.close()
         shutil.rmtree(root, ignore_errors=True)
