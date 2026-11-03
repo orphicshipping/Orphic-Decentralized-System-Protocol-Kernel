@@ -6,15 +6,17 @@ Pilot commit SHA: not observed
 
 ## What was attempted
 
-The pilot corpus is `https://github.com/orphicsystems/Orphic-Decentralized-Systems-Protocol`.
-This environment did not receive a copy of it, and it was not modified. No branch, tag, or pull request was created there. Tagging that repository is an owner action.
+The pilot corpus was first requested as `https://github.com/orphicsystems/Orphic-Decentralized-Systems-Protocol`.
+It was later renamed to `https://github.com/orphicsystems/Orphic-Decentralized-System-Pilot`.
+This environment did not receive a copy of either URL, and neither was modified. No branch, tag, or pull request was created there. Tagging that repository is an owner action. Proposed tag name, once a SHA can be read: `odsp-pilot-extract`. Pilot commit SHA: not observed.
 
 On 2026-11-03 this workspace observed:
 
 - Unauthenticated `GET` of the pilot URL returned HTTP 404.
 - `git clone` and `git ls-remote` of that URL returned `repository not found`.
 - `gh repo view orphicsystems/Orphic-Decentralized-Systems-Protocol` returned `Could not resolve to a Repository`.
-- The GitHub installation credential that can read this target repository also received HTTP 404 for the pilot. The same credential can read `orphicsystems/Orphic-Decentralized-System-Protocol-1`.
+- The renamed URL returned `repository not found` to `git ls-remote` and `gh repo view` as well. Pilot file paths (instruments, session envelopes, digests, covariance or calibration records, ODRP/GIS/metrology, `MCP_MODEL.md`, `ncp_*` tools, principal policy) were not observed.
+- The GitHub installation credential that can read this target repository also received HTTP 404 for the original pilot URL. The same credential can read `orphicsystems/Orphic-Decentralized-System-Protocol-1`.
 - The organization page `https://github.com/orphicsystems` returned HTTP 200. That does not identify a commit.
 - The target repository was not a copy of the pilot. Its `main` at the time of this attempt was `68bc2f6ef9c05cc8b682b60958d81281f711c4fb` (`Initial commit`), containing only a one-line README.
 - No file named `principal_mcp.py` or `MCP_MODEL.md` was present on disk. A cancelled earlier run on another VM did not push a branch and did not record a pilot SHA either.
@@ -29,10 +31,10 @@ The brief is the authority for what this internal service keeps. None of the row
 |---|---|
 | PrincipalPolicy + single MCP facade. Principal bound at launch. | Kept. `Policy` plus `Facade.call`. Model arguments cannot change principal, grants, paths, endpoints, or policy. |
 | Evidence retention: sessions, envelopes, digests. One internal namespace. | Kept in reduced form. Content-addressed blobs, receipts, SQLite index. Multi-tenant onboarding dropped. |
-| Computation runner, pinned subprocesses, refusal and hold. | Kept. One internal instrument runs only inside a scrubbed user/mount/pid/net namespace. |
-| MCP contract reduced to the closed tool list in the brief. | Kept under those names. Pilot `ncp_*` names were not readable and were not copied. |
-| Domain read / ODRP geographic and metrology inspection. | Kept as one capture type, `odsp.geographic_capture.v1` / `geo.metrology` (source identity, CRS, epoch, station mean and covariance, receipt digest). No live map service. |
-| Covariance / calibration record shapes. | Kept as the shape this instrument reads and writes. Live calibration paths were not readable and are not claimed. |
+| Computation runner, pinned subprocesses, refusal and hold. | Kept. Pinned instruments run only inside a scrubbed user/mount/pid/net namespace. |
+| MCP contract reduced to the closed tool list in the brief. | Kept under those names. Pilot `ncp_*` names were not readable and were not copied. Admission is an operator command, not a model tool. |
+| Domain read / ODRP geographic and metrology inspection. | PARTIAL. `odsp.geographic_capture.v1` / `geo.metrology` and `odsp.gnss_rtk_capture.v1` / `geo.gnss_rtk` are internal shapes. Pilot GIS files were not readable, so these were not reconciled against them. No live map service. |
+| Covariance / calibration record shapes. | PARTIAL. The internal propagation and the GNSS ENU covariance are not a pilot calibration. Pilot covariance files were not readable. |
 | Live ROS / OPC UA / MQTT intake | Dropped. |
 | Device Gateway actuation | Dropped. |
 | Domain H hosted collection | Deferred. |

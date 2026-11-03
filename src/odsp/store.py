@@ -20,8 +20,8 @@ from pathlib import Path
 from typing import Any
 
 from odsp.canonical import canonical_bytes, sha256_digest
-from odsp.instruments.covariance import validate_capture
 from odsp.isolation import INSTRUMENT_TIMEOUT_SECONDS, PROBE_TIMEOUT_SECONDS
+from odsp.records import validate_observation
 from odsp.refusals import ATTEMPT_CONFLICT, ATTEMPT_LIMIT, DIGEST_MISMATCH, INVALID_ARGUMENT, NOT_FOUND, Refusal, STORE_UNSAFE
 
 _DIGEST = __import__("re").compile(r"^sha256:([0-9a-f]{64})$")
@@ -215,7 +215,7 @@ class Store:
         return match.group(1)
 
     def retain_observation(self, payload: Any, *, operator_id: str) -> dict[str, Any]:
-        cleaned = validate_capture(payload)
+        cleaned = validate_observation(payload)
         body = canonical_bytes(cleaned)
         digest = sha256_digest(body)
         return self._retain_blob(

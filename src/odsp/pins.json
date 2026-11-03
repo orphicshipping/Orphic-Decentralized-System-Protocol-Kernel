@@ -1,6 +1,7 @@
 {
   "schema": "odsp.instrument_pins.v1",
   "origin": "internal",
+  "pilot_repository": "https://github.com/orphicsystems/Orphic-Decentralized-System-Pilot",
   "pilot_commit": null,
   "canonical": {
     "source": "src/odsp/canonical.py",
@@ -16,11 +17,51 @@
       "source": "src/odsp/instruments/covariance.py",
       "source_sha256": "1af3d24765a5dc4a39293b93f792f14ab5c673bc3b5c47acd8dd56ccf9ceeaad",
       "canonical_sha256": "cc05dc27bdc5e243e60a5303fa4c889c73644316dc0ef0c3e1c17063e9f38230",
+      "entry": "covariance.py",
+      "needs_pyproj": false,
+      "evidence_count": 1,
       "input_schema": "odsp.geographic_capture.v1",
       "capture_type": "geo.metrology",
       "models": ["identity", "scale_half"],
       "flagged": true,
       "note": "FLAGGED pin change. Version bumped from 1.0.0 to 1.0.1 because the companion ships canonical.py and the pin now covers those bytes. Propagation is unchanged. Internal pin, not a pilot calibration. scale_half is a verification model (H = 0.5 I)."
+    },
+    {
+      "id": "geo.crs_reproject@1.0.0",
+      "name": "geo.crs_reproject",
+      "version": "1.0.0",
+      "source": "src/odsp/instruments/crs_reproject.py",
+      "source_sha256": "1f594da56cd68b6b0e520c93949a07adf0d56020b5a2d387d0a30019714f0588",
+      "canonical_sha256": "cc05dc27bdc5e243e60a5303fa4c889c73644316dc0ef0c3e1c17063e9f38230",
+      "entry": "crs_reproject.py",
+      "needs_pyproj": true,
+      "evidence_count": 1,
+      "input_schema": "odsp.gnss_rtk_capture.v1",
+      "capture_type": "geo.gnss_rtk",
+      "models": [],
+      "pyproj": "3.8.0",
+      "proj": "9.8.1",
+      "proj_db_sha256": "757fb871cfd6192c3e246967e179873f8372f89fcd6cacc2878c895e86d1a194",
+      "proj_network": "OFF",
+      "allowed_transforms": ["EPSG:4326->EPSG:3857"],
+      "flagged": true,
+      "note": "FLAGGED. Not a pilot pin: the pilot repository was not readable. pyproj 3.8.0 bundles PROJ 9.8.1 and proj.db. No runtime grid download. The coordinate check is the PROJ webmerc worked example (2 49 -> 222638.98 6274861.39)."
+    },
+    {
+      "id": "geo.control_reconcile@1.0.0",
+      "name": "geo.control_reconcile",
+      "version": "1.0.0",
+      "source": "src/odsp/instruments/control_reconcile.py",
+      "source_sha256": "2ebac8fb2d8581ea448c7cdf971576028622ed3f701f5911a1e7c2d46229ca27",
+      "canonical_sha256": "cc05dc27bdc5e243e60a5303fa4c889c73644316dc0ef0c3e1c17063e9f38230",
+      "entry": "control_reconcile.py",
+      "needs_pyproj": false,
+      "evidence_count": 2,
+      "input_schema": "odsp.gnss_rtk_capture.v1",
+      "capture_type": "geo.gnss_rtk",
+      "models": [],
+      "flagged": true,
+      "note": "FLAGGED. Not a pilot pin. Chi-square 0.95 critical value 5.991 for nu=2 is the NIST/SEMATECH e-Handbook table. No pilot residual vector was available."
     }
   ]
 }

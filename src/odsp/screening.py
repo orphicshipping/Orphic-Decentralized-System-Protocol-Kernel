@@ -15,6 +15,7 @@ from odsp.refusals import (
     CLOSED_SURFACE,
     INVALID_ARGUMENT,
     MODEL_SUPPLIED_ENDPOINT,
+    PERSON_SUBJECT_FORBIDDEN,
     MODEL_SUPPLIED_PATH,
     Refusal,
     UNEXPECTED_ARGUMENT,
@@ -31,6 +32,32 @@ from odsp.surface import (
     PATH_KEYS,
     TOOLS,
     WRITE_TOOLS,
+)
+
+# Firm mandate: a capture or plan may describe a place, asset, infrastructure, or
+# imagery. It may not carry a person-identifying subject.
+PERSON_KEYS = frozenset(
+    {
+        "person",
+        "person_id",
+        "person_subject",
+        "person_name",
+        "individual",
+        "given_name",
+        "family_name",
+        "surname",
+        "firstname",
+        "lastname",
+        "email",
+        "phone",
+        "msisdn",
+        "ssn",
+        "date_of_birth",
+        "dob",
+        "biometric",
+        "face_id",
+        "subject_person",
+    }
 )
 
 
@@ -71,6 +98,8 @@ def _reject_key(key: str) -> None:
         raise Refusal(MODEL_SUPPLIED_PATH, "The model cannot supply a path.")
     if folded in IDENTITY_KEYS:
         raise Refusal(UNTRUSTED_IDENTITY, "Identity and grant fields in model arguments are ignored and refused.")
+    if folded in PERSON_KEYS:
+        raise Refusal(PERSON_SUBJECT_FORBIDDEN, "Person-identifying subject fields are refused.")
 
 
 def _walk(value: Any, depth: int) -> None:

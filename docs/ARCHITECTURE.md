@@ -30,6 +30,14 @@ Capture `odsp.geographic_capture.v1`, type `geo.metrology`: source identity, EPS
 
 Instrument `physical.covariance_propagate@1.0.1` binds exactly one such capture. The plan selects `identity` (H = I) or `scale_half` (H = 0.5 I). The companion returns y = H x and P' = H P Hᵀ. The kernel retains that result. It does not recompute the propagation in-process and stamp a pass. `scale_half` is an internal verification model. It is not a pilot calibration. See `docs/PHASE0_REFERENCE_FREEZE.md`.
 
+Capture `odsp.gnss_rtk_capture.v1`, type `geo.gnss_rtk`: source identity, subject class (`place`, `asset`, `infrastructure`, or `imagery`), CRS `EPSG:4326` or `EPSG:3857`, UTC epoch, and up to 32 points with a 3-vector, a fix quality, and a symmetric 3×3 ENU covariance. A person-identifying subject field or a subject class outside that set is `person_subject_forbidden`.
+
+Instrument `geo.crs_reproject@1.0.0` reprojects one `EPSG:4326` capture to `EPSG:3857` with pinned pyproj 3.8.0 / PROJ 9.8.1 and `PROJ_NETWORK=OFF`. Horizontal covariance is scaled by sec(latitude), the Web Mercator factor from the PROJ webmerc definition. A pipeline that names a grid is `grid_forbidden`. The coordinate check is the published PROJ webmerc example: longitude 2, latitude 49 maps to easting 222638.98 m and northing 6274861.39 m. Height is passed through. This pin is flagged. It is not a pilot extract.
+
+Instrument `geo.control_reconcile@1.0.0` binds a survey capture and a control capture, both `EPSG:3857`. It reports horizontal residuals and a chi-square statistic with 2 degrees of freedom. The 0.95 critical value 5.991 is the NIST/SEMATECH e-Handbook table for nu=2. `needs_review` is true on every result. The model then uses `review_request`. This pin is flagged. No pilot residual vector was available.
+
+A plan is refused unless every input is a retained capture of the instrument's type and the instrument is in the launch policy. `compare` reads covariance-propagation results only.
+
 ## Closed MCP tools
 
 `capabilities_list`, `evidence_list`, `evidence_get`, `capture_inspect`, `artifact_read`, `observe`, `plan_create`, `run_submit`, `run_get`, `compare`, `review_request`, `review_status`.
@@ -40,7 +48,7 @@ This split is not fully fixed. A process with the same uid that can read the ope
 
 An attempt key is claimed with one atomic insert before the instrument starts. The claim records the owner's pid and the boot-relative start time from `/proc/<pid>/stat`. Concurrent callers with that key wait and then replay the single execution. A lost insert (`IntegrityError`) is the same replay, not a second execution. A plan may have at most 8 distinct attempt keys. A live owner is never taken over, however long the run has been claimed. A dead owner (pid gone, or the same pid with a different start time) is taken over. A claim that has no owner identity is taken over only after `CLAIM_TTL_SECONDS`, which is twice the probe-plus-instrument wall-clock ceiling plus margin. The 5 CPU-second rlimit does not bound wall time. Repeating `admit` for the same digest is one admission row.
 
-Stdio is newline-delimited JSON-RPC: one JSON object per line, no embedded newlines, no `Content-Length` framing. The exchange tested in `tests/test_review_fixes.py` negotiates protocol version `2025-06-18`. A bad line, a non-object, a batch, or excessive nesting returns a JSON-RPC error and the server keeps reading.
+Stdio is newline-delimited JSON-RPC: one JSON object per line, no embedded newlines, no `Content-Length` framing. The exchange tested in `tests/test_review_fixes.py` negotiates protocol version `2025-06-18`. A bad line, a non-object, a batch, excessive nesting, or non-object `params` returns a JSON-RPC error and the server keeps reading. An incoming response (an id and no method) gets no reply. `tests/test_mcp.py` also drives the same server with the official `mcp` Python SDK 2.3.0 stdio client (`requirements-test.txt`, test-only). That client is newline-delimited. It is not a kernel dependency.
 
 `compare` reads two retained results and reports per-station covariance traces under the host policy `covariance_trace`. The model does not supply the comparison expression.
 
@@ -60,6 +68,8 @@ Final refusal codes the model must not treat as retryable transport errors:
 | `untrusted_identity_field` | `agent_id`, `owner`, `principal_id`, or `grants` in the arguments. |
 | `isolation_unavailable` | The companion namespace cannot be shown, including a helper or mount failure. Nothing is retained and the attempt key is not consumed. |
 | `self_admission_forbidden` | The principal that created the plan called `odsp.operator admit`. |
+| `person_subject_forbidden` | A person-identifying subject field, or a subject class outside place, asset, infrastructure, and imagery. |
+| `grid_forbidden` | The reprojection pipeline names a grid. Grids are not downloaded. |
 | `journal_unavailable` | The audit journal could not be written. The instrument is not started, or a result already computed is not retained. |
 | `attempt_limit` | The plan already has 8 distinct attempt keys. |
 | `internal_error` | An unexpected exception. It is audited as its type name. The model does not receive a traceback. |
@@ -110,7 +120,7 @@ The evidence root and the launch policy stay outside the model. `deploy/example-
 | 0 Reference freeze | PARTIAL. Inventory is in `docs/PHASE0_REFERENCE_FREEZE.md`. Pilot SHA is BLOCKED (no read access). |
 | 1 Kernel and facade | Geographic capture inspect, cross-principal admit, isolated covariance run, retain. An intent audit is written before spawn and again before the result blob. |
 | 2 Closed MCP surface | Twelve model tools, newline-delimited JSON-RPC at protocol `2025-06-18`, and the reference client. `plan_admit` is operator-only (`odsp.operator admit`) and is not listed. Admission separation is PARTIAL: the loader rejects a policy that mixes `plan.admit` with model grants, and the creating principal cannot admit, but a same-uid process that can read the operator policy can still admit. |
-| 3 Remaining domains | Not started. Needs Phase 0 closed so further pins can be taken from the pilot rather than invented. Molecular / Cantera, polymer, and fluid paths are not included. |
+| 3 Geographic core | PARTIAL. One GNSS slice runs inspect, plan, operator admit, isolated reproject or reconcile, retain, and a held review. Pilot file reconciliation is BLOCKED (no read access). Physical extensions, molecular work, and Phase 4 are not started. |
 | 4 Operator durability | Not started. No checkpoint/restore and no separate operator view beyond the journal CLI. |
 
 ## Owner decisions and steps

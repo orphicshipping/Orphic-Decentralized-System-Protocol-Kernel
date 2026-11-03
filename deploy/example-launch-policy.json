@@ -14,6 +14,10 @@
     "review.request",
     "review.read"
   ],
-  "instruments": ["physical.covariance_propagate@1.0.1"],
+  "instruments": [
+    "physical.covariance_propagate@1.0.1",
+    "geo.crs_reproject@1.0.0",
+    "geo.control_reconcile@1.0.0"
+  ],
   "compare": {"summary": "covariance_trace"}
 }

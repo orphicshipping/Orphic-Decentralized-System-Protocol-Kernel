@@ -110,7 +110,14 @@ def assert_isolated(canary_paths: list[str]) -> dict[str, Any]:
     return report
 
 
-def run_instrument(source: str, job: dict[str, Any], *, canary_paths: list[str]) -> dict[str, Any]:
+def run_instrument(
+    source: str,
+    job: dict[str, Any],
+    *,
+    canary_paths: list[str],
+    entry: str = "covariance.py",
+    pyproj_prefix: str | None = None,
+) -> dict[str, Any]:
     assert_isolated(canary_paths)
     # The pin covers every file copied into the sandbox, including the encoder.
     from odsp.pins import canonical_source
@@ -118,10 +125,11 @@ def run_instrument(source: str, job: dict[str, Any], *, canary_paths: list[str])
     shipped_canonical = canonical_source()
     try:
         return _spawn(
-            files={"covariance.py": source, "canonical.py": shipped_canonical},
+            files={entry: source, "canonical.py": shipped_canonical},
             job=job,
-            entry="covariance.py",
+            entry=entry,
             timeout=INSTRUMENT_TIMEOUT_SECONDS,
+            pyproj_prefix=pyproj_prefix,
         )
     except IsolationFailure as exc:
         raise Refusal(ISOLATION_UNAVAILABLE, "Companion isolation is unavailable.") from exc
@@ -177,11 +185,20 @@ def _kill_group(proc: subprocess.Popen[bytes]) -> None:
         proc.wait(timeout=2)
 
 
-def _spawn(*, files: dict[str, str], job: dict[str, Any], entry: str, timeout: int) -> dict[str, Any]:
+def _spawn(
+    *,
+    files: dict[str, str],
+    job: dict[str, Any],
+    entry: str,
+    timeout: int,
+    pyproj_prefix: str | None = None,
+) -> dict[str, Any]:
     if not os.path.isfile(_UNSHARE) or not os.path.isfile(_PYTHON) or not _HELPER.is_file():
         raise Refusal(ISOLATION_UNAVAILABLE, "Companion isolation is unavailable.")
     root = tempfile.mkdtemp(prefix="odsp-ns-", dir="/tmp")
-    payload = json.dumps({"root": root, "files": files, "job": job, "entry": entry}).encode("utf-8")
+    payload = json.dumps(
+        {"root": root, "files": files, "job": job, "entry": entry, "pyproj_prefix": pyproj_prefix}
+    ).encode("utf-8")
     proc: subprocess.Popen[bytes] | None = None
     try:
         proc = subprocess.Popen(

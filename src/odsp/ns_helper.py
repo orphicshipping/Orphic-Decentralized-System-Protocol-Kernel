@@ -51,7 +51,19 @@ _LIBC.prctl.restype = ctypes.c_int
 _LIBC.syscall.restype = ctypes.c_long
 _LIBC.syscall.argtypes = [ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
 
-_ALLOWED_FILES = {"covariance.py", "probe.py", "canonical.py"}
+_ALLOWED_FILES = {
+    "covariance.py",
+    "probe.py",
+    "canonical.py",
+    "crs_reproject.py",
+    "control_reconcile.py",
+}
+_PYPROJ_SYSTEM_LIBS = (
+    "/lib/x86_64-linux-gnu/libstdc++.so.6",
+    "/lib/x86_64-linux-gnu/libgcc_s.so.1",
+    "/lib/x86_64-linux-gnu/libpthread.so.0",
+    "/lib/x86_64-linux-gnu/libdl.so.2",
+)
 _BIND_LIBS = (
     "/lib/x86_64-linux-gnu/libc.so.6",
     "/lib/x86_64-linux-gnu/libm.so.6",
@@ -126,6 +138,21 @@ def bind_readonly(source: str, target: str) -> None:
     mount(real.encode(), target, None, MS_BIND | MS_REMOUNT | MS_RDONLY)
 
 
+def _bind_pyproj(root: str, prefix: object) -> None:
+    if prefix is None:
+        return
+    if not isinstance(prefix, str) or not prefix.startswith("/") or ".." in prefix.split("/"):
+        fail("pyproj prefix")
+    if os.path.islink(prefix) or not os.path.isdir(prefix):
+        fail("pyproj prefix")
+    database = os.path.join(prefix, "pyproj", "proj_dir", "share", "proj", "proj.db")
+    if os.path.islink(database) or not os.path.isfile(database):
+        fail("proj data")
+    bind_readonly(prefix, root + prefix)
+    for library in _PYPROJ_SYSTEM_LIBS:
+        bind_readonly(library, root + library)
+
+
 def drop_privileges() -> None:
     if _LIBC.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
         fail("no_new_privs")
@@ -146,7 +173,7 @@ def drop_privileges() -> None:
 
 def main() -> None:
     request = json.load(sys.stdin)
-    if set(request) != {"root", "files", "job", "entry"}:
+    if set(request) != {"root", "files", "job", "entry", "pyproj_prefix"}:
         fail("helper request shape")
     root = request["root"]
     if not isinstance(root, str) or not root.startswith("/tmp/odsp-ns-"):
@@ -175,6 +202,7 @@ def main() -> None:
             os.makedirs(os.path.join(root, name), exist_ok=True)
         mount(b"proc", os.path.join(root, "proc"), b"proc", 0)
         mount(b"tmpfs", os.path.join(root, "tmp"), b"tmpfs", MS_NOSUID | MS_NODEV, b"size=32m")
+        _bind_pyproj(root, request.get("pyproj_prefix"))
     except OSError as exc:
         fail(f"mount {exc.errno}")
     app = os.path.join(root, "app")
@@ -204,10 +232,17 @@ def main() -> None:
     except OSError as exc:
         fail(f"mount {exc.errno}")
     drop_privileges()
+    environment = dict(_SCRUBBED)
+    prefix = request.get("pyproj_prefix")
+    if prefix:
+        # python -I ignores PYTHONPATH. The worker inserts this prefix itself.
+        environment["ODSP_PYPROJ_PREFIX"] = prefix
+        environment["PROJ_NETWORK"] = "OFF"
+        environment["PROJ_DATA"] = prefix + "/pyproj/proj_dir/share/proj"
     os.execve(
         binary,
         [binary, "-I", "-B", f"/app/{entry}"],
-        _SCRUBBED,
+        environment,
     )
     fail("exec")
 

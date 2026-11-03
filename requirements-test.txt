@@ -1,0 +1,3 @@
+# Test-only. The kernel does not import these. The official MCP SDK's stdio
+# client speaks newline-delimited JSON-RPC, which is what the facade serves.
+mcp==2.3.0
