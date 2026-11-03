@@ -62,13 +62,23 @@ def _schemas() -> dict[str, dict[str, Any]]:
             "additionalProperties": False,
             "required": ["instrument_id", "evidence_ids", "parameters"],
             "properties": {
-                "instrument_id": {"type": "string", "const": "physical.covariance_propagate@1.0.1"},
-                "evidence_ids": {"type": "array", "minItems": 1, "maxItems": 1, "items": digest},
+                "instrument_id": {
+                    "type": "string",
+                    "enum": [
+                        "physical.covariance_propagate@1.0.1",
+                        "geo.crs_reproject@1.0.0",
+                        "geo.control_reconcile@1.0.0",
+                    ],
+                },
+                "evidence_ids": {"type": "array", "minItems": 1, "maxItems": 2, "items": digest},
                 "parameters": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["model"],
-                    "properties": {"model": {"type": "string", "enum": ["identity", "scale_half"]}},
+                    "properties": {
+                        "model": {"type": "string", "enum": ["identity", "scale_half"]},
+                        "target_crs": {"type": "string", "enum": ["EPSG:3857"]},
+                        "confidence": {"type": "string", "enum": ["0.95"]},
+                    },
                 },
             },
         },

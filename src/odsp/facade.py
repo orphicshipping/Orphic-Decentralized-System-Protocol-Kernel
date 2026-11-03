@@ -12,19 +12,23 @@ import time
 from typing import Any
 
 from odsp.canonical import digest_of, sha256_digest
+from odsp.instruments.control_reconcile import INSTRUMENT_ID as RECONCILE_ID
 from odsp.instruments.covariance import (
     CAPTURE_TYPE,
-    INSTRUMENT_ID,
+    INSTRUMENT_ID as COVARIANCE_ID,
     RESULT_SCHEMA,
     validate_capture,
 )
+from odsp.instruments.crs_reproject import INSTRUMENT_ID as REPROJECT_ID
 from odsp.isolation import InstrumentCrashed, run_instrument
-from odsp.pins import instrument_source, pin_index
+from odsp.pins import instrument_source, pin_index, verify_proj_runtime
+from odsp.records import GNSS_TYPE, validate_gnss_rtk
 from odsp.policy import Policy
 from odsp.refusals import (
     ATTEMPT_CONFLICT,
     BINDING_REJECTED,
     DIGEST_MISMATCH,
+    GRID_FORBIDDEN,
     INTERNAL_ERROR,
     INVALID_ARGUMENT,
     ISOLATION_UNAVAILABLE,
@@ -182,13 +186,18 @@ class Facade:
             raise Refusal(DIGEST_MISMATCH, "Receipt digest does not match the content address.")
         if claimed is not None and claimed != digest:
             raise Refusal(DIGEST_MISMATCH, "Claimed digest does not match the content address.")
-        if row["kind"] != "observation" or row["capture_type"] != CAPTURE_TYPE:
-            raise Refusal(NOT_A_CAPTURE, "That artifact is not a geographic metrology capture.")
+        if row["kind"] != "observation" or row["capture_type"] not in {CAPTURE_TYPE, GNSS_TYPE}:
+            raise Refusal(NOT_A_CAPTURE, "That artifact is not a retained geographic capture.")
         payload = json.loads(blob.decode("utf-8"))
-        capture = validate_capture(payload)
+        if row["capture_type"] == GNSS_TYPE:
+            capture = validate_gnss_rtk(payload)
+            count = len(capture["points"])
+        else:
+            capture = validate_capture(payload)
+            count = len(capture["stations"])
         if digest_of(capture) != digest:
             raise Refusal(DIGEST_MISMATCH, "Capture bytes do not match the retained digest.")
-        return {
+        summary = {
             "ok": True,
             "evidence_id": digest,
             "capture_type": capture["capture_type"],
@@ -196,35 +205,38 @@ class Facade:
             "source_identity": capture["source_identity"],
             "crs": capture["crs"],
             "epoch": capture["epoch"],
-            "station_count": len(capture["stations"]),
             "payload_digest": digest,
         }
+        if row["capture_type"] == GNSS_TYPE:
+            summary["point_count"] = count
+            summary["subject_class"] = capture["subject_class"]
+        else:
+            summary["station_count"] = count
+        return summary
 
     def _tool_plan_create(self, arguments: dict[str, Any]) -> dict[str, Any]:
         instrument_id = arguments.get("instrument_id")
-        if instrument_id != INSTRUMENT_ID:
+        pins = pin_index()
+        if not isinstance(instrument_id, str) or instrument_id not in pins:
             if not isinstance(instrument_id, str) or not re.fullmatch(r"[A-Za-z0-9._@-]{1,80}", instrument_id or ""):
                 raise Refusal(INVALID_ARGUMENT, "instrument_id is not a pinned id.")
             raise Refusal(MISSING_GRANT, "The bound principal does not hold that instrument.")
         if instrument_id not in self.policy.instruments:
             raise Refusal(MISSING_GRANT, "The bound principal does not hold that instrument.")
+        pin = pins[instrument_id]
         evidence_ids = arguments.get("evidence_ids")
-        if not isinstance(evidence_ids, list) or len(evidence_ids) != 1:
-            raise Refusal(BINDING_REJECTED, "This instrument binds exactly one retained capture.")
-        evidence_id = self._digest(evidence_ids[0])
-        parameters = arguments.get("parameters")
-        if not isinstance(parameters, dict) or set(parameters) != {"model"}:
-            raise Refusal(INVALID_ARGUMENT, "parameters are not the pinned model selector.")
-        model = parameters["model"]
-        if model not in pin_index()[instrument_id].models:
-            raise Refusal(INVALID_ARGUMENT, "model is not pinned.")
-        self._bound_capture(evidence_id)
+        if not isinstance(evidence_ids, list) or len(evidence_ids) != pin.evidence_count:
+            raise Refusal(BINDING_REJECTED, "The instrument bindings do not match the pin.")
+        bound_ids = [self._digest(item) for item in evidence_ids]
+        parameters = self._parameters(instrument_id, arguments.get("parameters"))
+        for evidence_id in bound_ids:
+            self._bound_capture(evidence_id, pin.capture_type)
         body = {
             "schema": "odsp.plan.v1",
             "principal_id": self.policy.principal_id,
             "instrument_id": instrument_id,
-            "evidence_ids": [evidence_id],
-            "parameters": {"model": model},
+            "evidence_ids": bound_ids,
+            "parameters": parameters,
         }
         digest = digest_of(body)
         stored = self.store.put_plan(
@@ -295,15 +307,13 @@ class Facade:
         body = json.loads(plan["body"])
         if digest_of(body) != plan_id:
             raise Refusal(DIGEST_MISMATCH, "Stored plan bytes do not match the plan id.")
-        evidence_id = body["evidence_ids"][0]
-        capture = self._bound_capture(evidence_id)
+        pin = pin_index()[body["instrument_id"]]
+        captures = [self._bound_capture(item, pin.capture_type) for item in body["evidence_ids"]]
         canary = self._canary_paths()
-        job = {
-            "instrument_id": body["instrument_id"],
-            "parameters": body["parameters"],
-            "capture": capture,
-            "input_digest": evidence_id,
-        }
+        job = self._instrument_job(body, captures)
+        prefix = None
+        if pin.needs_pyproj:
+            prefix = str(verify_proj_runtime())
         # The intent is durable before any spawn or retain. A journal failure stops here.
         self._audit_required(
             kind="run",
@@ -317,8 +327,14 @@ class Facade:
             row = self.store.get_run(attempt_key)
             return self._run_view(row, replay=True)
         try:
-            produced = run_instrument(instrument_source(body["instrument_id"]), job, canary_paths=canary)
-            result = self._accept_result(produced, evidence_id=evidence_id, model=body["parameters"]["model"])
+            produced = run_instrument(
+                instrument_source(body["instrument_id"]),
+                job,
+                canary_paths=canary,
+                entry=pin.entry,
+                pyproj_prefix=prefix,
+            )
+            result = self._accept_result(produced, body=body, captures=captures)
             result_digest = digest_of(result)
             self._audit_required(
                 kind="run",
@@ -328,7 +344,7 @@ class Facade:
                 detail={"phase": "before_retain", "attempt_key": attempt_key, "plan_id": plan_id},
             )
             retained = self.store.retain_result(result, principal_id=self.policy.principal_id)
-        except InstrumentCrashed:
+        except InstrumentCrashed as crashed:
             self.store.finish_run(
                 attempt_key=attempt_key,
                 created_at=claim_at or "",
@@ -336,14 +352,20 @@ class Facade:
                 result_digest=None,
                 detail={"code": WORKER_FAILED},
             )
+            code = GRID_FORBIDDEN if crashed.detail == "grid_required" else WORKER_FAILED
+            message = (
+                "The transform needs a grid. Grids are not downloaded."
+                if code == GRID_FORBIDDEN
+                else "The pinned instrument did not return a result."
+            )
             self._audit_quietly(
                 kind="run",
                 tool="run_submit",
-                code=WORKER_FAILED,
+                code=code,
                 subject_digest=plan_id,
                 detail={"attempt_key": attempt_key},
             )
-            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
+            raise Refusal(code, message)
         except Refusal as refusal:
             if refusal.code == ISOLATION_UNAVAILABLE or refusal.code == JOURNAL_UNAVAILABLE:
                 self.store.release_run(attempt_key=attempt_key, created_at=claim_at or "")
@@ -506,50 +528,145 @@ class Facade:
         )
         return receipt
 
-    def _bound_capture(self, evidence_id: str) -> dict[str, Any]:
+    def _parameters(self, instrument_id: str, parameters: Any) -> dict[str, Any]:
+        if not isinstance(parameters, dict):
+            raise Refusal(INVALID_ARGUMENT, "parameters are not the pinned selector.")
+        if instrument_id == COVARIANCE_ID:
+            if set(parameters) != {"model"} or parameters["model"] not in pin_index()[instrument_id].models:
+                raise Refusal(INVALID_ARGUMENT, "model is not pinned.")
+            return {"model": parameters["model"]}
+        if instrument_id == REPROJECT_ID:
+            if parameters != {"target_crs": "EPSG:3857"}:
+                raise Refusal(INVALID_ARGUMENT, "target_crs is not the pinned grid-free transform.")
+            return {"target_crs": "EPSG:3857"}
+        if instrument_id == RECONCILE_ID:
+            if parameters != {"confidence": "0.95"}:
+                raise Refusal(INVALID_ARGUMENT, "confidence is not the pinned level.")
+            return {"confidence": "0.95"}
+        raise Refusal(MISSING_GRANT, "The bound principal does not hold that instrument.")
+
+    def _instrument_job(self, body: dict[str, Any], captures: list[dict[str, Any]]) -> dict[str, Any]:
+        if body["instrument_id"] == RECONCILE_ID:
+            return {
+                "instrument_id": body["instrument_id"],
+                "parameters": body["parameters"],
+                "survey": captures[0],
+                "control": captures[1],
+                "survey_digest": body["evidence_ids"][0],
+                "control_digest": body["evidence_ids"][1],
+            }
+        return {
+            "instrument_id": body["instrument_id"],
+            "parameters": body["parameters"],
+            "capture": captures[0],
+            "input_digest": body["evidence_ids"][0],
+        }
+
+    def _bound_capture(self, evidence_id: str, capture_type: str | None = None) -> dict[str, Any]:
+        expected = capture_type or CAPTURE_TYPE
         row = self.store.visible(self.policy.principal_id, evidence_id)
-        if row["kind"] != "observation" or row["capture_type"] != CAPTURE_TYPE:
-            raise Refusal(BINDING_REJECTED, "The instrument only binds a retained geographic metrology capture.")
+        if row["kind"] != "observation" or row["capture_type"] != expected:
+            raise Refusal(BINDING_REJECTED, "The instrument bindings do not match the pin.")
         blob = self.store.read_blob(evidence_id)
         if sha256_digest(blob) != evidence_id:
             raise Refusal(DIGEST_MISMATCH, "Stored bytes do not match the content address.")
-        capture = validate_capture(json.loads(blob.decode("utf-8")))
+        payload = json.loads(blob.decode("utf-8"))
+        capture = validate_gnss_rtk(payload) if expected == GNSS_TYPE else validate_capture(payload)
         if digest_of(capture) != evidence_id:
             raise Refusal(DIGEST_MISMATCH, "Capture bytes do not match the retained digest.")
         return capture
 
-    def _accept_result(self, produced: dict[str, Any], *, evidence_id: str, model: str) -> dict[str, Any]:
+    def _accept_result(
+        self,
+        produced: dict[str, Any],
+        *,
+        body: dict[str, Any],
+        captures: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        if not isinstance(produced, dict) or produced.get("instrument_id") != body["instrument_id"]:
+            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
+        if body["instrument_id"] == COVARIANCE_ID:
+            return self._accept_covariance(produced, body, captures[0])
+        if body["instrument_id"] == REPROJECT_ID:
+            return self._accept_reproject(produced, body, captures[0])
+        if body["instrument_id"] == RECONCILE_ID:
+            return self._accept_reconcile(produced, body, captures)
+        raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
+
+    def _accept_covariance(self, produced: dict[str, Any], body: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
         expected = {"schema", "instrument_id", "model", "input_digest", "stations"}
-        if set(produced) != expected:
+        if set(produced) != expected or produced["schema"] != RESULT_SCHEMA:
             raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        if produced["schema"] != RESULT_SCHEMA or produced["instrument_id"] != INSTRUMENT_ID:
+        if produced["model"] != body["parameters"]["model"] or produced["input_digest"] != body["evidence_ids"][0]:
             raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        if produced["model"] != model or produced["input_digest"] != evidence_id:
-            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        capture = self._bound_capture(evidence_id)
         stations = produced["stations"]
         if not isinstance(stations, list) or len(stations) != len(capture["stations"]):
             raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        expected_ids = [station["station_id"] for station in capture["stations"]]
-        if [station.get("station_id") for station in stations] != expected_ids:
+        if [station.get("station_id") for station in stations] != [station["station_id"] for station in capture["stations"]]:
             raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        cleaned_stations = []
         for station in stations:
             if not isinstance(station, dict) or set(station) != {"station_id", "mean_m", "covariance_m2"}:
                 raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-            # Shape check only. The numeric gate is the isolated instrument plus the tests.
-            mean = station["mean_m"]
-            cov = station["covariance_m2"]
-            if not isinstance(mean, list) or len(mean) != 3 or not isinstance(cov, list) or len(cov) != 3:
+            if not isinstance(station["mean_m"], list) or len(station["mean_m"]) != 3:
                 raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-            cleaned_stations.append(station)
-        return {
-            "schema": RESULT_SCHEMA,
-            "instrument_id": INSTRUMENT_ID,
-            "model": model,
-            "input_digest": evidence_id,
-            "stations": cleaned_stations,
+        return produced
+
+    def _accept_reproject(self, produced: dict[str, Any], body: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
+        required = {
+            "schema",
+            "instrument_id",
+            "source_crs",
+            "target_crs",
+            "pyproj_version",
+            "proj_version",
+            "proj_network",
+            "input_digest",
+            "points",
         }
+        if set(produced) != required or produced["schema"] != "odsp.reproject_result.v1":
+            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
+        if produced["input_digest"] != body["evidence_ids"][0] or produced["proj_network"] != "OFF":
+            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
+        if produced["target_crs"] != "EPSG:3857" or produced["source_crs"] != "EPSG:4326":
+            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
+        points = produced["points"]
+        if [point.get("point_id") for point in points] != [point["point_id"] for point in capture["points"]]:
+            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
+        return produced
+
+    def _accept_reconcile(
+        self,
+        produced: dict[str, Any],
+        body: dict[str, Any],
+        captures: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        required = {
+            "schema",
+            "instrument_id",
+            "needs_review",
+            "confidence",
+            "critical_value",
+            "critical_value_source",
+            "reconciliation",
+            "crs",
+            "survey_digest",
+            "control_digest",
+            "points",
+        }
+        reconciliation = produced.get("reconciliation")
+        if (
+            set(produced) != required
+            or produced.get("needs_review") is not True
+            or not isinstance(reconciliation, dict)
+            or reconciliation.get("status") != "held"
+            or reconciliation.get("reconciled_points_m") is not None
+        ):
+            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
+        if produced["survey_digest"] != body["evidence_ids"][0] or produced["control_digest"] != body["evidence_ids"][1]:
+            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
+        if [point.get("point_id") for point in produced["points"]] != [point["point_id"] for point in captures[0]["points"]]:
+            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
+        return produced
 
     def _result_payload(self, digest: str) -> dict[str, Any]:
         row = self.store.visible(self.policy.principal_id, digest)
@@ -579,6 +696,8 @@ class Facade:
 
 
 def _traces(result: dict[str, Any]) -> dict[str, float]:
+    if "stations" not in result:
+        raise Refusal(NOT_A_RESULT, "Compare only reads covariance propagation results.")
     traces = {}
     for station in result["stations"]:
         cov = station["covariance_m2"]

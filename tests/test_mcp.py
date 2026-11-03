@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -134,6 +135,49 @@ class McpClientTest(OdspTest):
                 narrow_client.close()
         finally:
             client.close()
+
+    def test_official_mcp_sdk_client_lists_the_model_surface(self) -> None:
+        """Pinned test-only client: mcp==2.3.0 speaks newline-delimited stdio."""
+        from mcp import Client
+        from mcp.client.stdio import StdioServerParameters
+
+        world = self.world(grants=["capabilities.list"])
+
+        async def exchange() -> None:
+            params = StdioServerParameters(
+                command=sys.executable,
+                args=[
+                    "-P",
+                    "-m",
+                    "odsp.mcp_server",
+                    "--policy",
+                    str(world.policy_path),
+                    "--evidence-root",
+                    str(world.store.root),
+                ],
+                env={
+                    "PATH": "/usr/bin:/bin",
+                    "PYTHONPATH": str(REPO / "src"),
+                    "PYTHONUNBUFFERED": "1",
+                },
+                cwd="/",
+            )
+            async with Client(params, mode="legacy", cache=None) as client:
+                listed = await client.list_tools()
+                names = [tool.name for tool in listed.tools]
+                self.assertEqual(len(names), 12)
+                self.assertNotIn("plan_admit", names)
+                self.assertIn("capabilities_list", names)
+                called = await client.call_tool("capabilities_list", {})
+                self.assertFalse(called.is_error)
+                refused = await client.call_tool(
+                    "plan_admit",
+                    {"plan_id": "sha256:" + ("ab" * 32), "digest": "sha256:" + ("ab" * 32)},
+                )
+                self.assertTrue(refused.is_error)
+                self.assertIn("closed_surface", refused.content[0].text)
+
+        asyncio.run(exchange())
 
     def test_launcher_scrubs_the_server_environment(self) -> None:
         world = self.world()

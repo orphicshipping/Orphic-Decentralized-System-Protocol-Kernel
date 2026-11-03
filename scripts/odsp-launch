@@ -21,6 +21,13 @@ case "$EVIDENCE" in
   /*) ;;
   *) EVIDENCE=$(CDPATH= cd -- "$EVIDENCE" && pwd) ;;
 esac
+PYPROJ_PREFIX=${ODSP_PYPROJ_PREFIX:-}
+if [ -n "$PYPROJ_PREFIX" ]; then
+  case "$PYPROJ_PREFIX" in
+    /*) ;;
+    *) PYPROJ_PREFIX=$(CDPATH= cd -- "$PYPROJ_PREFIX" && pwd) ;;
+  esac
+fi
 cd /
 exec /usr/bin/env -i \
   PATH=/usr/bin:/bin \
@@ -29,6 +36,7 @@ exec /usr/bin/env -i \
   PYTHONNOUSERSITE=1 \
   PYTHONDONTWRITEBYTECODE=1 \
   PYTHONUNBUFFERED=1 \
+  ${PYPROJ_PREFIX:+ODSP_PYPROJ_PREFIX="$PYPROJ_PREFIX"} \
   /usr/bin/python3 -I -P -c '
 import sys
 sys.path.insert(0, sys.argv[1])
