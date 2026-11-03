@@ -145,6 +145,9 @@ def reconcile(job: dict[str, Any]) -> dict[str, Any]:
         "survey_digest": job["survey_digest"],
         "control_digest": job["control_digest"],
         "points": rows,
+        "aggregate_chi_square": sum(row["chi_square"] for row in rows),
+        "aggregate_degrees_of_freedom": 2 * len(rows),
+        "aggregate_critical": critical_value(0.05, 2 * len(rows)) if rows else CHI_SQUARE_95_DF2,
     }
 
 

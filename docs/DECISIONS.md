@@ -39,3 +39,23 @@ Alternatives: drop the payload with a generic validation error; or accept the by
 Reason: `domain_read_profile` keeps GIS and metrology and drops finance and trade. Intake is operator-only. A distinct code makes the refusal testable.
 
 Reversibility: the set is a constant in `records.py`.
+
+## D5. GSC local-frame revision stays BLOCKED
+
+Decision: do not invent a commit for the external GSC local-frame worker.
+
+Alternatives: pin a guessed SHA; or vendor an empty worker.
+
+Reason: the extraction map says the revision is caller-supplied (`--gsc-revision`) and no in-repo pin was found. Prerequisite: the owner names the GSC local-frame commit to pin.
+
+Reversibility: add the pin in `pins.json` when the SHA is known.
+
+## D6. New geographic gap instruments are flagged and small
+
+Decision: `geo.epoch_change@1.0.0`, `geo.band_index@1.0.0` (NDVI only), and `geo.cloud_qa@1.0.0` are new because the pilot has no GNSS epoch logic, no executed CRS-to-CRS covariance, and no LiDAR module. UTM zones `EPSG:32601–32660` and `EPSG:32701–32760`, plus `LOCAL:ENU`, are accepted on captures. Optional `crs_declaration` follows `spatial_requests._crs` and requires content-addressed definition refs. Web Mercator remains the reproject instrument. Aggregate chi-square on control reconciliation uses `df = 2 * points`.
+
+Alternatives: port all of `earth_observation.py` and `rs_operations.py` and block on the external GSC checkout; or refuse UTM until a grid is bundled.
+
+Reason: those modules need the external provider at `056dd42cce3131d772273aa41ad232e79ac3e729`, which is not in this environment. The NDVI formula and the ASCII PLY reader do not.
+
+Reversibility: the instruments are separate pinned files.
