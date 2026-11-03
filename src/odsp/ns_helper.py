@@ -60,6 +60,7 @@ _ALLOWED_FILES = {
     "epoch_change.py",
     "band_index.py",
     "cloud_qa.py",
+    "scene_control.py",
 }
 _PYPROJ_SYSTEM_LIBS = (
     "/lib/x86_64-linux-gnu/libstdc++.so.6",

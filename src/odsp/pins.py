@@ -29,6 +29,7 @@ _FIXED_SOURCE = {
     "geo.epoch_change@1.0.0": _PACKAGE / "instruments" / "epoch_change.py",
     "geo.band_index@1.0.0": _PACKAGE / "instruments" / "band_index.py",
     "geo.cloud_qa@1.0.0": _PACKAGE / "instruments" / "cloud_qa.py",
+    "geo.scene_control@1.0.0": _PACKAGE / "instruments" / "scene_control.py",
 }
 _MAX_SOURCE_BYTES = 2_000_000
 _PILOT_COMMIT = "34361b982537e1d9b9cbf7aad5ed9b99cff3887f"
@@ -51,6 +52,7 @@ class InstrumentPin:
     entry: str
     needs_pyproj: bool
     evidence_count: int
+    capture_types: tuple[str, ...] = ()
 
 
 def _load_raw() -> dict:
@@ -96,6 +98,7 @@ def pin_index() -> dict[str, InstrumentPin]:
             entry=item["entry"],
             needs_pyproj=bool(item["needs_pyproj"]),
             evidence_count=int(item["evidence_count"]),
+            capture_types=tuple(item.get("capture_types") or ()),
         )
         _read_verified(pin.source_path, pin.source_sha256)
         found[instrument_id] = pin
