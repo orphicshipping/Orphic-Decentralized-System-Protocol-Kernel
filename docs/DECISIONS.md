@@ -119,3 +119,13 @@ Alternatives: apply the raw strace output as an allowlist; or ship a guessed CPy
 Reason: a guessed filter either breaks the instrument or looks tighter than it is. Prerequisite: a reviewed allowlist for this CPython build, produced from the draft and checked against the pinned instruments.
 
 Reversibility: the helper can load a reviewed allowlist later. The draft script stays.
+
+## D13. CI is the unittest suite on a GitHub-hosted runner
+
+Decision: `.github/workflows/ci.yml` runs the unit suite on `ubuntu-latest` with Python 3.12 and `requirements-test.txt`. No paid service is provisioned.
+
+Alternatives: a self-hosted runner; or skip CI because this environment cannot start GitHub Actions.
+
+Reason: the mandate asks for fresh CI. This workspace cannot observe a GitHub Actions run of a workflow that is not on `main`. The workflow file is the gate definition. Prerequisite for a green CI receipt: the workflow runs on GitHub after the branch is pushed.
+
+Reversibility: the workflow is one file.
