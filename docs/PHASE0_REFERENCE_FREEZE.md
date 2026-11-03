@@ -1,0 +1,52 @@
+# Phase 0 — reference freeze
+
+Status: **PARTIAL**. The inventory below is recorded. Reading a pilot revision is **BLOCKED**.
+
+Pilot commit SHA: not observed
+
+## What was attempted
+
+The pilot corpus is `https://github.com/orphicsystems/Orphic-Decentralized-Systems-Protocol`.
+This environment did not receive a copy of it, and it was not modified. No branch, tag, or pull request was created there. Tagging that repository is an owner action.
+
+On 2026-11-03 this workspace observed:
+
+- Unauthenticated `GET` of the pilot URL returned HTTP 404.
+- `git clone` and `git ls-remote` of that URL returned `repository not found`.
+- `gh repo view orphicsystems/Orphic-Decentralized-Systems-Protocol` returned `Could not resolve to a Repository`.
+- The GitHub installation credential that can read this target repository also received HTTP 404 for the pilot. The same credential can read `orphicsystems/Orphic-Decentralized-System-Protocol-1`.
+- The organization page `https://github.com/orphicsystems` returned HTTP 200. That does not identify a commit.
+- The target repository was not a copy of the pilot. Its `main` at the time of this attempt was `68bc2f6ef9c05cc8b682b60958d81281f711c4fb` (`Initial commit`), containing only a one-line README.
+- No file named `principal_mcp.py` or `MCP_MODEL.md` was present on disk. A cancelled earlier run on another VM did not push a branch and did not record a pilot SHA either.
+
+Prerequisite for closing Phase 0: read access to the pilot repository, followed by an owner tag of the revision that should be extracted. Do not invent a SHA to fill the line above.
+
+## Inventory taken from the owner brief
+
+The brief is the authority for what this internal service keeps. None of the rows below were confirmed against pilot source, because that source was not readable. Instrument versions in `src/odsp/pins.json` are internal pins (`pilot_commit` is JSON `null`). They are not checksums extracted from the pilot, and `physical.covariance_propagate@1.0.0` / model `scale_half` is not a pilot calibration.
+
+| Brief item | Internal disposition |
+|---|---|
+| PrincipalPolicy + single MCP facade. Principal bound at launch. | Kept. `Policy` plus `Facade.call`. Model arguments cannot change principal, grants, paths, endpoints, or policy. |
+| Evidence retention: sessions, envelopes, digests. One internal namespace. | Kept in reduced form. Content-addressed blobs, receipts, SQLite index. Multi-tenant onboarding dropped. |
+| Computation runner, pinned subprocesses, refusal and hold. | Kept. One internal instrument runs only inside a scrubbed user/mount/pid/net namespace. |
+| MCP contract reduced to the closed tool list in the brief. | Kept under those names. Pilot `ncp_*` names were not readable and were not copied. |
+| Domain read / ODRP geographic and metrology inspection. | Kept as one capture type, `odsp.geographic_capture.v1` / `geo.metrology` (source identity, CRS, epoch, station mean and covariance, receipt digest). No live map service. |
+| Covariance / calibration record shapes. | Kept as the shape this instrument reads and writes. Live calibration paths were not readable and are not claimed. |
+| Live ROS / OPC UA / MQTT intake | Dropped. |
+| Device Gateway actuation | Dropped. |
+| Domain H hosted collection | Deferred. |
+| Distributed coordinator | Dropped. |
+| Native SP1 | Dropped. |
+| Public ODRP | Dropped. |
+| Server-side skill or workflow runner | Dropped. There is no general runner. |
+| Operate-mode paths | Dropped. |
+| Cloudflare Access stream | Designed in `docs/ARCHITECTURE.md` and stubbed in `src/odsp/transport_stub.py`. Not wired. |
+
+## Licence
+
+The brief names AGPL-3.0-or-later. No pilot `LICENSE` or `NOTICE` file was readable, so none was copied. `LICENSE` in this repository is the GNU AGPL-3.0 text. New source files carry `SPDX-License-Identifier: AGPL-3.0-or-later` and `Copyright (C) 2026 Orphic Systems`.
+
+## Owner step
+
+Tag the pilot revision this service should track, grant this repository's readers access to that tag, and then reconcile `src/odsp/pins.json` against the real instrument bytes. Until that happens, treat every pin here as internal.

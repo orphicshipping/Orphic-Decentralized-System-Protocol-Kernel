@@ -1,0 +1,14 @@
+Copyright (C) 2026 Orphic Systems
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version. The license text is in the file LICENSE.
+
+The owner brief for this internal service names AGPL-3.0-or-later. No source
+file was copied from
+https://github.com/orphicsystems/Orphic-Decentralized-Systems-Protocol — that
+repository was not readable here. See docs/PHASE0_REFERENCE_FREEZE.md.
+
+Instrument versions in src/odsp/pins.json are internal pins, not checksums
+extracted from the pilot. pilot_commit is null on purpose.
