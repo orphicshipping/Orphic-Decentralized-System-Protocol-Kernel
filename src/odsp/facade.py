@@ -41,10 +41,12 @@ from odsp.refusals import (
     PRINCIPAL_MISMATCH,
     SELF_ADMISSION_FORBIDDEN,
     UNADMITTED_PLAN,
+    OUTCOME_UNKNOWN,
     WORKER_FAILED,
     Refusal,
 )
 from odsp.screening import screen_arguments, screen_tool_name
+from odsp.service_admit import admit_arguments
 from odsp.store import JournalError, Store
 from odsp.surface import ATTEMPT_KEY_PATTERN, NOTE_PATTERN, PAGE_LIMIT_MAX, TOOLS
 
@@ -65,6 +67,7 @@ class Facade:
         try:
             screen_tool_name(tool)
             arguments = screen_arguments(tool, arguments)
+            admit_arguments(tool, arguments)
             self._require(TOOLS[tool])
             handler = getattr(self, f"_tool_{tool}")
             result = handler(arguments)
@@ -352,20 +355,15 @@ class Facade:
                 result_digest=None,
                 detail={"code": WORKER_FAILED},
             )
-            code = GRID_FORBIDDEN if crashed.detail == "grid_required" else WORKER_FAILED
-            message = (
-                "The transform needs a grid. Grids are not downloaded."
-                if code == GRID_FORBIDDEN
-                else "The pinned instrument did not return a result."
-            )
+            specific = GRID_FORBIDDEN if crashed.detail == "grid_required" else WORKER_FAILED
             self._audit_quietly(
                 kind="run",
                 tool="run_submit",
-                code=code,
+                code=specific,
                 subject_digest=plan_id,
-                detail={"attempt_key": attempt_key},
+                detail={"attempt_key": attempt_key, "model_code": OUTCOME_UNKNOWN},
             )
-            raise Refusal(code, message)
+            raise Refusal(OUTCOME_UNKNOWN, "The run was dispatched and its outcome is unknown.")
         except Refusal as refusal:
             if refusal.code == ISOLATION_UNAVAILABLE or refusal.code == JOURNAL_UNAVAILABLE:
                 self.store.release_run(attempt_key=attempt_key, created_at=claim_at or "")

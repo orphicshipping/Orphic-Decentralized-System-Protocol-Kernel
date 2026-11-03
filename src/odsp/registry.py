@@ -3,8 +3,9 @@
 """Operation registration. Saved files never load code.
 
 The pilot grammar is `name.vN` (src/ciw/operations/registry.py). V1.0 instrument
-ids use `name@x.y.z`. Both are accepted. The pilot default_registry, which
-pulls oscillator, polymer, and manufacturing workflows, is not ported.
+ids use `name@x.y.z`. Both are accepted. `default_registry` registers only the
+pinned internal instruments. The pilot entries for oscillator, polymer,
+manufacturing, glTF, and HOOMD are dropped with those workflows.
 """
 
 from __future__ import annotations
@@ -57,3 +58,28 @@ class OperationRegistry:
 
     def describe(self) -> list[dict[str, str]]:
         return [item.descriptor() for item in self._operations.values()]
+
+
+def default_registry() -> OperationRegistry:
+    """Declarative registry of pinned instruments. Saved files do not load code."""
+    from odsp.pins import pin_index
+
+    registry = OperationRegistry()
+
+    def _execute(run: dict[str, Any], parameters: dict[str, Any], *, name: str) -> dict[str, Any]:
+        return {"operation_id": name, "run_id": run.get("run_id"), "parameters": parameters, "executed_by": "declared"}
+
+    def _identity(name: str) -> dict[str, Any]:
+        return {"provider": "odsp", "operation_id": name, "sandbox": "pivot_root"}
+
+    for pin in pin_index().values():
+        operation_id = pin.instrument_id
+        registry.register(
+            Operation(
+                operation_id,
+                "analysis",
+                lambda run, parameters, name=operation_id: _execute(run, parameters, name=name),
+                lambda name=operation_id: _identity(name),
+            )
+        )
+    return registry
