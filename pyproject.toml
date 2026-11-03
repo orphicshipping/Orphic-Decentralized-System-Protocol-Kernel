@@ -1,0 +1,20 @@
+[project]
+name = "odsp-internal"
+version = "0.1.0"
+description = "Internal ODSP kernel. Models enter only through a principal-bound MCP facade."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "AGPL-3.0-or-later"
+authors = [{name = "Orphic Systems"}]
+dependencies = []
+
+[project.scripts]
+odsp-mcp = "odsp.mcp_server:main"
+odsp-operator = "odsp.operator:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

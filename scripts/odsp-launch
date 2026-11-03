@@ -1,0 +1,22 @@
+#!/bin/sh
+# Copyright (C) 2026 Orphic Systems
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Operator launcher. The principal, grants, and evidence root are fixed here.
+# The model process receives only the MCP stdio pipes.
+set -eu
+if [ "$#" -ne 2 ]; then
+  echo "usage: odsp-launch POLICY EVIDENCE_ROOT" >&2
+  exit 2
+fi
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+POLICY=$1
+EVIDENCE=$2
+exec /usr/bin/env -i \
+  PATH=/usr/bin:/bin \
+  PYTHONPATH="$ROOT/src" \
+  LANG=C.UTF-8 \
+  LC_ALL=C.UTF-8 \
+  PYTHONNOUSERSITE=1 \
+  PYTHONDONTWRITEBYTECODE=1 \
+  PYTHONUNBUFFERED=1 \
+  /usr/bin/python3 -m odsp.mcp_server --policy "$POLICY" --evidence-root "$EVIDENCE"
