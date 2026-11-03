@@ -37,9 +37,39 @@ class ProcessPolicy:
         if not 1 <= self.cpu_seconds <= 300:
             raise ValueError("invalid cpu limit")
 
+    def bubblewrap_argv(self, command: list[str], cwd: str) -> list[str]:
+        """Build an optional bwrap command line. This does not execute it.
+
+        The instrument sandbox stays the pivot_root companion. Bubblewrap is a
+        second, opt-in launcher and is fail-closed when the binary is absent.
+        """
+        if self.mode != "bubblewrap":
+            raise ValueError("bubblewrap argv is only built for bubblewrap mode")
+        if not command or any("\0" in part for part in command):
+            raise ValueError("invalid bubblewrap command")
+        return [
+            "bwrap",
+            "--unshare-all",
+            "--die-with-parent",
+            "--new-session",
+            "--clearenv",
+            "--bind",
+            cwd,
+            cwd,
+            "--chdir",
+            cwd,
+            "--",
+            *command,
+        ]
+
     def resolve(self) -> dict[str, str]:
         if self.mode == "limits":
-            return {"mode": "limits", "sandbox": "pivot_root", "bubblewrap": "not_selected"}
+            return {"mode": "limits", "sandbox": "pivot_root", "bubblewrap": "not_selected", "executes_sandbox": "pivot_root"}
         if shutil.which("bwrap") is None:
             raise ProcessPolicyHeld("bubblewrap_missing")
-        return {"mode": "bubblewrap", "sandbox": "pivot_root", "bubblewrap": "available"}
+        return {
+            "mode": "bubblewrap",
+            "sandbox": "pivot_root",
+            "bubblewrap": "available",
+            "executes_sandbox": "pivot_root",
+        }

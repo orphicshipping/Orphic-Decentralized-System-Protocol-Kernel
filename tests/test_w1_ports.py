@@ -44,10 +44,17 @@ class W1PortTest(OdspTest):
         limits = ProcessPolicy()
         self.assertEqual(limits.resolve()["sandbox"], "pivot_root")
         self.assertEqual(limits.resolve()["bubblewrap"], "not_selected")
+        preview = ProcessPolicy(mode="bubblewrap").bubblewrap_argv(["/bin/true"], "/var/tmp/odsp-work")
+        self.assertEqual(preview[0], "bwrap")
+        self.assertIn("--unshare-all", preview)
+        self.assertEqual(preview[-2], "--")
         try:
-            ProcessPolicy(mode="bubblewrap").resolve()
+            resolved = ProcessPolicy(mode="bubblewrap").resolve()
         except ProcessPolicyHeld as exc:
             self.assertEqual(exc.reason, "bubblewrap_missing")
+        else:
+            self.assertEqual(resolved["sandbox"], "pivot_root")
+            self.assertEqual(resolved["executes_sandbox"], "pivot_root")
 
     def test_admit_walks_nested_pin_fields_and_the_byte_budget(self) -> None:
         admit_arguments("capabilities_list", {})
@@ -102,6 +109,29 @@ class W1PortTest(OdspTest):
                 world.facade,
                 "run_submit",
                 {"plan_id": created["plan_id"], "attempt_key": "unknown-outcome"},
+                "outcome_unknown",
+            )
+        finally:
+            facade_module.run_instrument = original
+
+        def _boom(*_args: object, **_kwargs: object) -> dict:
+            raise RuntimeError("worker disappeared after dispatch")
+
+        created = world.facade.call(
+            "plan_create",
+            {
+                "instrument_id": "physical.covariance_propagate@1.0.1",
+                "evidence_ids": [evidence_id],
+                "parameters": {"model": "identity"},
+            },
+        )
+        operator.facade.admit_plan(created["plan_id"], created["digest"])
+        facade_module.run_instrument = _boom  # type: ignore[assignment]
+        try:
+            self.assert_refusal(
+                world.facade,
+                "run_submit",
+                {"plan_id": created["plan_id"], "attempt_key": "unknown-generic"},
                 "outcome_unknown",
             )
         finally:

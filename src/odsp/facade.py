@@ -376,7 +376,7 @@ class Facade:
                     detail={"code": refusal.code},
                 )
             raise
-        except Exception:
+        except Exception as exc:
             self.store.finish_run(
                 attempt_key=attempt_key,
                 created_at=claim_at or "",
@@ -384,7 +384,14 @@ class Facade:
                 result_digest=None,
                 detail={"code": INTERNAL_ERROR},
             )
-            raise
+            self._audit_quietly(
+                kind="run",
+                tool="run_submit",
+                code=INTERNAL_ERROR,
+                subject_digest=plan_id,
+                detail={"attempt_key": attempt_key, "model_code": OUTCOME_UNKNOWN, "exception": type(exc).__name__},
+            )
+            raise Refusal(OUTCOME_UNKNOWN, "The run was dispatched and its outcome is unknown.") from exc
         if retained["digest"] != result_digest:
             self.store.finish_run(
                 attempt_key=attempt_key,
