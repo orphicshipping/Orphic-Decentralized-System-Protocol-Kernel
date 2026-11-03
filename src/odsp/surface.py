@@ -135,6 +135,16 @@ IDENTITY_KEYS = frozenset(
         "credential",
         "password",
         "authorization",
+        "pin",
+        "repository",
+        "policy",
+        "configuration",
+        "checkout",
+        "python",
+        "python_executable",
+        "provider_revision",
+        "policy_revision",
+        "policy_sha256",
     }
 )
 

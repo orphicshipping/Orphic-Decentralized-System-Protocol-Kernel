@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from odsp.instruments.control_reconcile import CHI_SQUARE_95_DF2, INSTRUMENT_ID as RECONCILE_ID
+from odsp.instruments.control_reconcile import CHI_SQUARE_95_DF2, INSTRUMENT_ID as RECONCILE_ID, critical_value
 from odsp.instruments.crs_reproject import INSTRUMENT_ID as REPROJECT_ID
 from odsp.refusals import BINDING_REJECTED, PERSON_SUBJECT_FORBIDDEN
 from tests.support import INSTRUMENT, OdspTest
@@ -49,7 +49,8 @@ def _gnss(*, crs: str, coordinates: list[float], fix: str = "fixed", variance: f
 
 class GeoCoreTest(OdspTest):
     def test_published_webmercator_and_secant_scale(self) -> None:
-        self.assertEqual(CHI_SQUARE_95_DF2, _NIST_CRITICAL)
+        self.assertEqual(CHI_SQUARE_95_DF2, critical_value(0.05, 2))
+        self.assertAlmostEqual(round(CHI_SQUARE_95_DF2, 3), _NIST_CRITICAL, places=3)
         if not (_PREFIX / "pyproj").is_dir():
             self.fail("pinned pyproj is not installed under ~/.odsp-pin")
         os.environ["ODSP_PYPROJ_PREFIX"] = str(_PREFIX)
@@ -146,7 +147,9 @@ class GeoCoreTest(OdspTest):
         )
         payload = model.facade.call("evidence_get", {"evidence_id": run["result_id"]})["payload"]
         self.assertTrue(payload["needs_review"])
-        self.assertEqual(payload["critical_value"], _NIST_CRITICAL)
+        self.assertEqual(payload["critical_value"], CHI_SQUARE_95_DF2)
+        self.assertEqual(payload["reconciliation"]["status"], "held")
+        self.assertIsNone(payload["reconciliation"]["reconciled_points_m"])
         point = payload["points"][0]
         self.assertAlmostEqual(point["chi_square"], 1.25, places=9)
         self.assertTrue(point["consistent"])

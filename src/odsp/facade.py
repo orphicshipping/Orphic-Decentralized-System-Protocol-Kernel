@@ -647,12 +647,20 @@ class Facade:
             "confidence",
             "critical_value",
             "critical_value_source",
+            "reconciliation",
             "crs",
             "survey_digest",
             "control_digest",
             "points",
         }
-        if set(produced) != required or produced.get("needs_review") is not True:
+        reconciliation = produced.get("reconciliation")
+        if (
+            set(produced) != required
+            or produced.get("needs_review") is not True
+            or not isinstance(reconciliation, dict)
+            or reconciliation.get("status") != "held"
+            or reconciliation.get("reconciled_points_m") is not None
+        ):
             raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
         if produced["survey_digest"] != body["evidence_ids"][0] or produced["control_digest"] != body["evidence_ids"][1]:
             raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")

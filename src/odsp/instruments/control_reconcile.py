@@ -2,15 +2,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Pinned instrument geo.control_reconcile@1.0.0.
 
-FLAGGED pin. The pilot was not readable, so there is no pilot test vector.
-Horizontal residual r and covariance C = C_survey + C_control give
-chi-square r^T C^{-1} r with 2 degrees of freedom. The 0.95 critical value
-5.991 is the NIST/SEMATECH e-Handbook table for nu=2. The result is a held
-projection: needs_review is true whether or not the residual is consistent.
+FLAGGED pin. Horizontal residual r and covariance C = C_survey + C_control
+give chi-square r^T C^{-1} r with 2 degrees of freedom. The critical value is
+chi_square critical_value(0.05, 2), the closed form in the pilot at
+src/ciw/fluid_experiment_statistics.py:30-57 (SHA 34361b98). That value rounds
+to the NIST/SEMATECH e-Handbook 1.3.6.7.4 table entry 5.991. The result stays
+held for an operator: reconciled coordinates are null until review.
 """
 
 from __future__ import annotations
 
+import math
 import sys
 from typing import Any
 
@@ -28,9 +30,44 @@ except ImportError:
     digest_of = _canonical.digest_of
 
 INSTRUMENT_ID = "geo.control_reconcile@1.0.0"
-# NIST/SEMATECH e-Handbook of Statistical Methods, section 1.3.6.7.4,
-# upper-tail critical values, nu = 2, probability less than the critical value 0.95.
-CHI_SQUARE_95_DF2 = 5.991
+
+
+def chi_square_survival(x: float, df: int) -> float:
+    """Regularized upper incomplete gamma for a positive integer df.
+
+    Adapted from the pilot src/ciw/fluid_experiment_statistics.py:30-44.
+    The Mahalanobis driver in that file is not used.
+    """
+    if x <= 0:
+        return 1.0
+    z = x / 2.0
+    if df % 2 == 0:
+        logs = [-z + j * math.log(z) - math.lgamma(j + 1) for j in range(df // 2)]
+        largest = max(logs)
+        answer = math.exp(largest) * sum(math.exp(item - largest) for item in logs)
+    else:
+        answer = math.erfc(math.sqrt(z))
+        for j in range((df - 1) // 2):
+            s = 0.5 + j
+            answer += math.exp(s * math.log(z) - z - math.lgamma(s + 1))
+    return max(0.0, min(1.0, answer))
+
+
+def critical_value(alpha: float, df: int) -> float:
+    """Bisection critical value. Pilot src/ciw/fluid_experiment_statistics.py:47-57."""
+    lower, upper = 0.0, float(df)
+    while chi_square_survival(upper, df) > alpha:
+        upper *= 2.0
+    for _ in range(80):
+        middle = (lower + upper) / 2.0
+        if chi_square_survival(middle, df) > alpha:
+            lower = middle
+        else:
+            upper = middle
+    return (lower + upper) / 2.0
+
+
+CHI_SQUARE_95_DF2 = critical_value(0.05, 2)
 
 
 def _invert2(matrix: list[list[float]]) -> list[list[float]]:
@@ -97,7 +134,13 @@ def reconcile(job: dict[str, Any]) -> dict[str, Any]:
         "needs_review": True,
         "confidence": "0.95",
         "critical_value": CHI_SQUARE_95_DF2,
-        "critical_value_source": "NIST/SEMATECH e-Handbook 1.3.6.7.4 nu=2 p=0.95",
+        "critical_value_source": "pilot fluid_experiment_statistics.critical_value(0.05, 2); NIST/SEMATECH 1.3.6.7.4 rounds it to 5.991",
+        "reconciliation": {
+            "status": "held",
+            "reasons": ["operator_review_required"],
+            "scope": "declared_geometric_policy_only",
+            "reconciled_points_m": None,
+        },
         "crs": "EPSG:3857",
         "survey_digest": job["survey_digest"],
         "control_digest": job["control_digest"],

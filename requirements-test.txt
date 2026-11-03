@@ -1,3 +1,7 @@
-# Test-only. The kernel does not import these. The official MCP SDK's stdio
-# client speaks newline-delimited JSON-RPC, which is what the facade serves.
+# Test-only. The kernel does not import these.
+# mcp 2.3.0 is the pilot pyproject mcp-control pin. Its stdio client is newline-delimited.
+# jsonschema 4.26.0 is the pilot bench-models pin, used to check the refusal schema (pilot C06).
+# numpy 2.4.3 is the pilot runtime pin. This kernel does not import numpy; the chi-square
+# and ENU ports are the pilot's math without NumPy.
 mcp==2.3.0
+jsonschema==4.26.0

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Instrument pins. The source path is a fixed package location, not a model argument.
 
-source_sha256 values are hashes of this repository's instrument files. They are
-not checksums read from the pilot. See docs/PHASE0_REFERENCE_FREEZE.md.
+source_sha256 values are hashes of this repository's instrument files.
+pilot_commit records the verified mirror SHA. See docs/PHASE0_REFERENCE_FREEZE.md.
 
 The bytes that are hashed are the bytes that are returned. There is no second
 read between the check and the copy into the companion.
@@ -28,6 +28,7 @@ _FIXED_SOURCE = {
     "geo.control_reconcile@1.0.0": _PACKAGE / "instruments" / "control_reconcile.py",
 }
 _MAX_SOURCE_BYTES = 2_000_000
+_PILOT_COMMIT = "34361b982537e1d9b9cbf7aad5ed9b99cff3887f"
 
 
 class PinError(Exception):
@@ -53,8 +54,8 @@ def _load_raw() -> dict:
     raw = json.loads(_PIN_FILE.read_text(encoding="utf-8"))
     if raw.get("schema") != "odsp.instrument_pins.v1" or raw.get("origin") != "internal":
         raise PinError("Instrument pin file is not the internal pin set.")
-    if raw.get("pilot_commit") is not None:
-        raise PinError("Pilot commit was not observed. The pin file must not invent one.")
+    if raw.get("pilot_commit") != _PILOT_COMMIT:
+        raise PinError("Pilot commit is not the verified mirror SHA.")
     if raw.get("pilot_repository") != "https://github.com/orphicsystems/Orphic-Decentralized-System-Pilot":
         raise PinError("Pilot repository URL is not the renamed corpus.")
     canonical = raw.get("canonical")

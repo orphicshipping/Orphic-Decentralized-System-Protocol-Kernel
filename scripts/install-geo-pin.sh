@@ -5,5 +5,5 @@
 # the wheel carries its own proj.db. The kernel refuses any other hash.
 set -eu
 PREFIX=${ODSP_PYPROJ_PREFIX:-"$HOME/.odsp-pin"}
-python3 -m pip install --target "$PREFIX" 'pyproj==3.8.0'
-echo "pinned pyproj 3.8.0 at $PREFIX"
+python3 -m pip install --target "$PREFIX" 'pyproj==3.7.2'
+echo "pinned pyproj 3.7.2 at $PREFIX"
