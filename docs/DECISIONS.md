@@ -79,3 +79,13 @@ Alternatives: build one from residual norms without a published vector.
 Reason: the extraction map found no `src/` module and no reference vector. A statistic without a vector would be an invented expected value.
 
 Reversibility: add the module when a vector exists.
+
+## D9. Molecular runtimes are BLOCKED; the benchmark request is checked only
+
+Decision: validate the closed A→B thermochemical request and refuse to treat it as evidence. Do not install or run Cantera, HOOMD, or Julia 1.10.12. Polymer modules stay deferred.
+
+Alternatives: pip-install those runtimes and hope the pins resolve; or port the full RK4 driver without a stored reference trajectory.
+
+Reason: this environment has no qualified Cantera, HOOMD, or Julia 1.10.12 install, and the mandate says to mark the runtime BLOCKED rather than pretend it ran. The request bounds are in the mirrored module. Prerequisite: install those runtimes at the pilot pins and re-run their qualification.
+
+Reversibility: an adapter can be added behind the same request check.
