@@ -29,3 +29,13 @@ Alternatives: reject `@` ids; or drop the pilot `.vN` form.
 Reason: the pilot regex rejects current instrument ids (map N10). Loading `default_registry` would pull oscillator, polymer, and manufacturing workflows that are out of scope.
 
 Reversibility: the registry is additive and does not replace the pinned instrument runner.
+
+## D4. Finance, trade, ODRP, and actuation captures are refused
+
+Decision: `validate_observation` refuses capture types or domains whose first token is `finance`, `trade`, `odrp`, or `actuation`, with code `domain_forbidden`. Operator `retain` is the intake path.
+
+Alternatives: drop the payload with a generic validation error; or accept the bytes and refuse only at plan time.
+
+Reason: `domain_read_profile` keeps GIS and metrology and drops finance and trade. Intake is operator-only. A distinct code makes the refusal testable.
+
+Reversibility: the set is a constant in `records.py`.

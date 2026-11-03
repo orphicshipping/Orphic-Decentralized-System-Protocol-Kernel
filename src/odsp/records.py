@@ -9,7 +9,7 @@ import re
 from typing import Any
 
 from odsp.instruments.covariance import validate_capture
-from odsp.refusals import PERSON_SUBJECT_FORBIDDEN, Refusal
+from odsp.refusals import DOMAIN_FORBIDDEN, PERSON_SUBJECT_FORBIDDEN, Refusal
 from odsp.screening import PERSON_KEYS
 
 GNSS_SCHEMA = "odsp.gnss_rtk_capture.v1"
@@ -25,7 +25,17 @@ class CaptureRejected(ValueError):
     pass
 
 
+_CLOSED_DOMAINS = frozenset({"finance", "trade", "odrp", "actuation"})
+
+
 def validate_observation(payload: Any) -> dict[str, Any]:
+    if isinstance(payload, dict):
+        capture_type = payload.get("capture_type")
+        domain = payload.get("domain")
+        if isinstance(capture_type, str) and capture_type.split(".", 1)[0] in _CLOSED_DOMAINS:
+            raise Refusal(DOMAIN_FORBIDDEN, "That domain is not on the internal surface.")
+        if isinstance(domain, str) and domain.strip().lower() in _CLOSED_DOMAINS:
+            raise Refusal(DOMAIN_FORBIDDEN, "That domain is not on the internal surface.")
     if isinstance(payload, dict) and payload.get("capture_type") == GNSS_TYPE:
         return validate_gnss_rtk(payload)
     return validate_capture(payload)
