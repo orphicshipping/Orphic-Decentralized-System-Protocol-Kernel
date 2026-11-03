@@ -83,6 +83,15 @@ class OdspTest(unittest.TestCase):
         self._worlds.append(world)
         return world
 
+    def operator_for(self, model: World) -> World:
+        """A different principal that may admit the model's plans."""
+        return self.world(
+            "operator.admit",
+            grants=["plan.admit", "capabilities.list"],
+            store=model.store,
+            root=model.root,
+        )
+
     def assert_refusal(self, facade: Facade, tool: str, arguments: dict, code: str) -> None:
         with self.assertRaises(Exception) as caught:
             facade.call(tool, arguments)

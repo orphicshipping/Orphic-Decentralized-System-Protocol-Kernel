@@ -8,7 +8,6 @@
     "capture.inspect",
     "artifact.read",
     "plan.create",
-    "plan.admit",
     "run.submit",
     "run.read",
     "compare",

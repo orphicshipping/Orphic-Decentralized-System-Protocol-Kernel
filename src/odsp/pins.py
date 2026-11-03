@@ -4,12 +4,16 @@
 
 source_sha256 values are hashes of this repository's instrument files. They are
 not checksums read from the pilot. See docs/PHASE0_REFERENCE_FREEZE.md.
+
+The bytes that are hashed are the bytes that are returned. There is no second
+read between the check and the copy into the companion.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +24,7 @@ _PIN_FILE = _PACKAGE / "pins.json"
 _FIXED_SOURCE = {
     "physical.covariance_propagate@1.0.0": _PACKAGE / "instruments" / "covariance.py",
 }
+_MAX_SOURCE_BYTES = 2_000_000
 
 
 class PinError(Exception):
@@ -60,20 +65,35 @@ def pin_index() -> dict[str, InstrumentPin]:
             models=tuple(item["models"]),
             source_path=path,
         )
-        _assert_hash(pin)
+        _read_verified(pin.source_path, pin.source_sha256)
         found[instrument_id] = pin
     return found
 
 
-def _assert_hash(pin: InstrumentPin) -> None:
-    digest = hashlib.sha256(pin.source_path.read_bytes()).hexdigest()
-    if digest != pin.source_sha256:
-        raise Refusal(
-            PIN_MISMATCH,
-            "Pinned instrument bytes do not match the internal pin.",
-        )
+def _read_verified(path: Path, expected: str) -> bytes:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            block = os.read(fd, 1024 * 1024)
+            if not block:
+                break
+            total += len(block)
+            if total > _MAX_SOURCE_BYTES:
+                raise Refusal(PIN_MISMATCH, "Pinned instrument bytes do not match the internal pin.")
+            chunks.append(block)
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise Refusal(PIN_MISMATCH, "Pinned instrument bytes do not match the internal pin.")
+    return data
 
 
 def instrument_source(instrument_id: str) -> str:
-    pin = pin_index()[instrument_id]
-    return pin.source_path.read_text(encoding="utf-8")
+    pins = pin_index()
+    pin = pins[instrument_id]
+    # One read verifies the hash and supplies the bytes copied into the companion.
+    # pin_index() also verifies, but the bytes executed are these, not a later reread.
+    return _read_verified(pin.source_path, pin.source_sha256).decode("utf-8")

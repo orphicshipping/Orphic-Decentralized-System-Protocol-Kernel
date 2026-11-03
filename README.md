@@ -11,4 +11,6 @@ scripts/qualify.sh
 scripts/odsp-launch deploy/example-launch-policy.json /var/odsp/evidence
 ```
 
+The sample model policy cannot admit its own plans. Admission is `deploy/example-operator-policy.json` on the same evidence root. Stdio is newline-delimited JSON-RPC at protocol `2025-06-18`.
+
 The example policy is a sample. Point the launcher at an evidence root and a policy that you choose outside the model.

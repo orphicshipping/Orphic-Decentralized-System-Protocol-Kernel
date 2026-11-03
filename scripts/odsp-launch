@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Operator launcher. The principal, grants, and evidence root are fixed here.
 # The model process receives only the MCP stdio pipes.
+# python3 -I -P does not put the caller's cwd on sys.path, and the process
+# chdirs to / before import so a local odsp/ package cannot shadow the server.
 set -eu
 if [ "$#" -ne 2 ]; then
   echo "usage: odsp-launch POLICY EVIDENCE_ROOT" >&2
@@ -11,12 +13,25 @@ fi
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 POLICY=$1
 EVIDENCE=$2
+case "$POLICY" in
+  /*) ;;
+  *) POLICY=$(CDPATH= cd -- "$(dirname "$POLICY")" && pwd)/$(basename "$POLICY") ;;
+esac
+case "$EVIDENCE" in
+  /*) ;;
+  *) EVIDENCE=$(CDPATH= cd -- "$EVIDENCE" && pwd) ;;
+esac
+cd /
 exec /usr/bin/env -i \
   PATH=/usr/bin:/bin \
-  PYTHONPATH="$ROOT/src" \
   LANG=C.UTF-8 \
   LC_ALL=C.UTF-8 \
   PYTHONNOUSERSITE=1 \
   PYTHONDONTWRITEBYTECODE=1 \
   PYTHONUNBUFFERED=1 \
-  /usr/bin/python3 -m odsp.mcp_server --policy "$POLICY" --evidence-root "$EVIDENCE"
+  /usr/bin/python3 -I -P -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from odsp.mcp_server import main
+raise SystemExit(main(["--policy", sys.argv[2], "--evidence-root", sys.argv[3]]))
+' "$ROOT/src" "$POLICY" "$EVIDENCE"

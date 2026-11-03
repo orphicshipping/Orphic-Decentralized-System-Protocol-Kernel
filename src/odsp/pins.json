@@ -8,11 +8,11 @@
       "name": "physical.covariance_propagate",
       "version": "1.0.0",
       "source": "src/odsp/instruments/covariance.py",
-      "source_sha256": "38a02ccbbf9fcc9e3e2d558ebf629df4d13c7b82ecd20fd7716ad4b82d614a07",
+      "source_sha256": "70a8fc28604cc351f077435bf6fab5363f9b59cab4c402ec8d255bf565769f6e",
       "input_schema": "odsp.geographic_capture.v1",
       "capture_type": "geo.metrology",
       "models": ["identity", "scale_half"],
-      "note": "Internal pin. Not extracted from the pilot. scale_half is a verification model (H = 0.5 I), not a pilot calibration."
+      "note": "Internal pin. Not extracted from the pilot. scale_half is a verification model (H = 0.5 I), not a pilot calibration. Source hash updated when the duplicate canonical encoder was removed; version 1.0.0 and the propagation are unchanged."
     }
   ]
 }

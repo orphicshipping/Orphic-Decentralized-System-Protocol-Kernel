@@ -148,7 +148,7 @@ class EndToEndTest(OdspTest):
 
         kinds = {event["kind"] for event in model.store.audit_events()}
         self.assertTrue({"admission", "run", "review"} <= kinds)
-        run_events = [event for event in model.store.audit_events() if event["kind"] == "run" and event["code"] is None]
+        run_events = [event for event in model.store.audit_events() if event["kind"] == "run" and event["code"] == "retain"]
         self.assertEqual(len(run_events), 2)
 
     def test_isolation_probe_hides_host_and_blocks_network(self) -> None:
@@ -161,6 +161,9 @@ class EndToEndTest(OdspTest):
         self.assertEqual(report["visible"], [])
         self.assertEqual(report["net_interfaces"], ["lo"])
         self.assertFalse(report["usr_writable"])
+        self.assertEqual(report["cap_eff"], "0000000000000000")
+        self.assertEqual(report["cap_bnd"], "0000000000000000")
+        self.assertEqual(report["no_new_privs"], "1")
         self.assertNotIn("ODSP_CANARY", report["env"])
 
     def test_isolation_refusal_retains_nothing(self) -> None:
@@ -170,7 +173,7 @@ class EndToEndTest(OdspTest):
             "plan_create",
             {"instrument_id": INSTRUMENT, "evidence_ids": [evidence_id], "parameters": {"model": "identity"}},
         )
-        world.facade.call("plan_admit", {"plan_id": created["plan_id"], "digest": created["digest"]})
+        self.operator_for(world).facade.call("plan_admit", {"plan_id": created["plan_id"], "digest": created["digest"]})
 
         def _down(*_args: object, **_kwargs: object) -> dict:
             raise Refusal(ISOLATION_UNAVAILABLE, "Companion isolation is unavailable.")

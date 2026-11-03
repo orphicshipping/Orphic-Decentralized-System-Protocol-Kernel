@@ -63,8 +63,22 @@ class McpClientTest(OdspTest):
             self.assertEqual(actuate["code"], "actuation_forbidden")
             identity = client.call("capabilities_list", {"agent_id": "spoofed", "owner": "spoofed"})
             self.assertEqual(identity["code"], "untrusted_identity_field")
-            admitted = client.call("plan_admit", {"plan_id": created["plan_id"], "digest": created["digest"]})
-            self.assertEqual(admitted["status"], "admitted")
+            self_admit = client.call("plan_admit", {"plan_id": created["plan_id"], "digest": created["digest"]})
+            self.assertEqual(self_admit["code"], "self_admission_forbidden")
+            operator = self.operator_for(world)
+            operator_client = ModelClient.launch(
+                policy=operator.policy_path,
+                evidence_root=world.store.root,
+                pythonpath=str(REPO / "src"),
+            )
+            try:
+                admitted = operator_client.call(
+                    "plan_admit",
+                    {"plan_id": created["plan_id"], "digest": created["digest"]},
+                )
+                self.assertEqual(admitted["status"], "admitted")
+            finally:
+                operator_client.close()
             run = client.call("run_submit", {"plan_id": created["plan_id"], "attempt_key": "mcp-1"})
             self.assertEqual(run["status"], "succeeded")
             self.assertFalse(run["admitted_as_evidence"])

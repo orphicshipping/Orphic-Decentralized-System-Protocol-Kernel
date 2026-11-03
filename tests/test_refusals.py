@@ -201,7 +201,7 @@ class RefusalMatrixTest(OdspTest):
             {"plan_id": created["plan_id"], "attempt_key": "other-attempt"},
             PRINCIPAL_MISMATCH,
         )
-        owner.facade.call("plan_admit", {"plan_id": created["plan_id"], "digest": created["digest"]})
+        self.operator_for(owner).facade.call("plan_admit", {"plan_id": created["plan_id"], "digest": created["digest"]})
         self.assert_refusal(
             other.facade,
             "run_submit",
@@ -242,8 +242,9 @@ class RefusalMatrixTest(OdspTest):
             "plan_create",
             {"instrument_id": INSTRUMENT, "evidence_ids": [evidence_id], "parameters": {"model": "scale_half"}},
         )
-        world.facade.call("plan_admit", {"plan_id": first["plan_id"], "digest": first["digest"]})
-        world.facade.call("plan_admit", {"plan_id": second["plan_id"], "digest": second["digest"]})
+        operator = self.operator_for(world)
+        operator.facade.call("plan_admit", {"plan_id": first["plan_id"], "digest": first["digest"]})
+        operator.facade.call("plan_admit", {"plan_id": second["plan_id"], "digest": second["digest"]})
         world.facade.call("run_submit", {"plan_id": first["plan_id"], "attempt_key": "same-attempt"})
         self.assert_refusal(
             world.facade,

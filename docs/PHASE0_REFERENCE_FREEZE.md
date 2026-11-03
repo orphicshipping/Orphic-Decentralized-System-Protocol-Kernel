@@ -50,3 +50,5 @@ The brief names AGPL-3.0-or-later. No pilot `LICENSE` or `NOTICE` file was reada
 ## Owner step
 
 Tag the pilot revision this service should track, grant this repository's readers access to that tag, and then reconcile `src/odsp/pins.json` against the real instrument bytes. Until that happens, treat every pin here as internal.
+
+The source hash of `physical.covariance_propagate@1.0.0` was updated in the review-fix change so the instrument file and `odsp.canonical` share one encoder. The version stayed `1.0.0`. The propagation was not changed. This is not a pilot pin and not a calibration change.

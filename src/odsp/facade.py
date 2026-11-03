@@ -5,9 +5,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
-from pathlib import Path
+import time
 from typing import Any
 
 from odsp.canonical import digest_of, sha256_digest
@@ -24,24 +25,29 @@ from odsp.refusals import (
     ATTEMPT_CONFLICT,
     BINDING_REJECTED,
     DIGEST_MISMATCH,
+    INTERNAL_ERROR,
     INVALID_ARGUMENT,
+    ISOLATION_UNAVAILABLE,
+    JOURNAL_UNAVAILABLE,
     MISSING_GRANT,
+    STORE_UNSAFE,
     NOT_A_CAPTURE,
     NOT_A_RESULT,
     NOT_FOUND,
     PRINCIPAL_MISMATCH,
+    SELF_ADMISSION_FORBIDDEN,
     UNADMITTED_PLAN,
     WORKER_FAILED,
     Refusal,
 )
 from odsp.screening import screen_arguments, screen_tool_name
-from odsp.store import Store
-from odsp.surface import PAGE_LIMIT_MAX, TOOLS
+from odsp.store import JournalError, Store
+from odsp.surface import ATTEMPT_KEY_PATTERN, NOTE_PATTERN, PAGE_LIMIT_MAX, TOOLS
 
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
-_ATTEMPT = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
+_ATTEMPT = re.compile(ATTEMPT_KEY_PATTERN)
 _KIND = re.compile(r"^(observation|result)$")
-_NOTE = re.compile(r"^[A-Za-z0-9 .,;:()_+\-]{0,400}$")
+_NOTE = re.compile(NOTE_PATTERN)
 
 
 class Facade:
@@ -59,8 +65,7 @@ class Facade:
             handler = getattr(self, f"_tool_{tool}")
             result = handler(arguments)
         except Refusal as refusal:
-            self.store.audit(
-                principal_id=self.policy.principal_id,
+            self._audit_quietly(
                 kind="refusal",
                 tool=tool,
                 code=refusal.code,
@@ -68,7 +73,28 @@ class Facade:
                 detail={"message": refusal.message},
             )
             raise
+        except Exception as exc:
+            self._audit_quietly(
+                kind="refusal",
+                tool=tool,
+                code=INTERNAL_ERROR,
+                subject_digest=_subject(arguments),
+                detail={"exception": type(exc).__name__},
+            )
+            raise Refusal(INTERNAL_ERROR, "The request could not be completed.") from exc
         return result
+
+    def _audit_quietly(self, **kwargs: Any) -> None:
+        try:
+            self.store.audit(principal_id=self.policy.principal_id, **kwargs)
+        except Exception:
+            return
+
+    def _audit_required(self, **kwargs: Any) -> None:
+        try:
+            self.store.audit(principal_id=self.policy.principal_id, **kwargs)
+        except JournalError as exc:
+            raise Refusal(JOURNAL_UNAVAILABLE, "The audit journal is unavailable.") from exc
 
     def _require(self, grant: str) -> None:
         if not self.policy.has(grant):
@@ -231,6 +257,8 @@ class Facade:
         plan = self.store.get_plan(plan_id)
         if digest_of(json.loads(plan["body"])) != plan_id:
             raise Refusal(DIGEST_MISMATCH, "Stored plan bytes do not match the plan id.")
+        if plan["principal_id"] == self.policy.principal_id:
+            raise Refusal(SELF_ADMISSION_FORBIDDEN, "The principal that created a plan cannot admit it.")
         if plan["instrument_id"] not in self.policy.instruments:
             raise Refusal(MISSING_GRANT, "The bound principal does not hold that instrument.")
         receipt = self.store.admit_plan(plan_id, admitted_by=self.policy.principal_id)
@@ -254,11 +282,6 @@ class Facade:
         attempt_key = arguments.get("attempt_key")
         if not isinstance(attempt_key, str) or not _ATTEMPT.fullmatch(attempt_key) or ".." in attempt_key:
             raise Refusal(INVALID_ARGUMENT, "attempt_key is not a host token.")
-        existing = self.store.get_run(attempt_key)
-        if existing is not None:
-            if existing["principal_id"] != self.policy.principal_id or existing["plan_digest"] != plan_id:
-                raise Refusal(ATTEMPT_CONFLICT, "attempt_key is already bound to a different run.")
-            return self._run_view(existing, replay=True)
         plan = self.store.get_plan(plan_id)
         if plan["principal_id"] != self.policy.principal_id:
             raise Refusal(PRINCIPAL_MISMATCH, "The bound principal did not create that plan.")
@@ -278,19 +301,39 @@ class Facade:
             "capture": capture,
             "input_digest": evidence_id,
         }
+        # The intent is durable before any spawn or retain. A journal failure stops here.
+        self._audit_required(
+            kind="run",
+            tool="run_submit",
+            code="intent",
+            subject_digest=plan_id,
+            detail={"phase": "before_spawn", "attempt_key": attempt_key},
+        )
+        mode, claim_at = self._claim_or_wait(attempt_key, plan_id)
+        if mode == "replay":
+            row = self.store.get_run(attempt_key)
+            return self._run_view(row, replay=True)
         try:
             produced = run_instrument(instrument_source(body["instrument_id"]), job, canary_paths=canary)
+            result = self._accept_result(produced, evidence_id=evidence_id, model=body["parameters"]["model"])
+            result_digest = digest_of(result)
+            self._audit_required(
+                kind="run",
+                tool="run_submit",
+                code="retain",
+                subject_digest=result_digest,
+                detail={"phase": "before_retain", "attempt_key": attempt_key, "plan_id": plan_id},
+            )
+            retained = self.store.retain_result(result, principal_id=self.policy.principal_id)
         except InstrumentCrashed:
-            self.store.put_run(
+            self.store.finish_run(
                 attempt_key=attempt_key,
-                plan_digest=plan_id,
-                principal_id=self.policy.principal_id,
+                created_at=claim_at or "",
                 status="failed",
                 result_digest=None,
                 detail={"code": WORKER_FAILED},
             )
-            self.store.audit(
-                principal_id=self.policy.principal_id,
+            self._audit_quietly(
                 kind="run",
                 tool="run_submit",
                 code=WORKER_FAILED,
@@ -298,24 +341,46 @@ class Facade:
                 detail={"attempt_key": attempt_key},
             )
             raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        result = self._accept_result(produced, evidence_id=evidence_id, model=body["parameters"]["model"])
-        retained = self.store.retain_result(result, principal_id=self.policy.principal_id)
-        self.store.put_run(
+        except Refusal as refusal:
+            if refusal.code == ISOLATION_UNAVAILABLE or refusal.code == JOURNAL_UNAVAILABLE:
+                self.store.release_run(attempt_key=attempt_key, created_at=claim_at or "")
+            else:
+                self.store.finish_run(
+                    attempt_key=attempt_key,
+                    created_at=claim_at or "",
+                    status="failed",
+                    result_digest=None,
+                    detail={"code": refusal.code},
+                )
+            raise
+        except Exception:
+            self.store.finish_run(
+                attempt_key=attempt_key,
+                created_at=claim_at or "",
+                status="failed",
+                result_digest=None,
+                detail={"code": INTERNAL_ERROR},
+            )
+            raise
+        if retained["digest"] != result_digest:
+            self.store.finish_run(
+                attempt_key=attempt_key,
+                created_at=claim_at or "",
+                status="failed",
+                result_digest=None,
+                detail={"code": DIGEST_MISMATCH},
+            )
+            raise Refusal(DIGEST_MISMATCH, "Retained result bytes do not match the audited digest.")
+        owned = self.store.finish_run(
             attempt_key=attempt_key,
-            plan_digest=plan_id,
-            principal_id=self.policy.principal_id,
+            created_at=claim_at or "",
             status="succeeded",
             result_digest=retained["digest"],
             detail={"code": None},
         )
-        self.store.audit(
-            principal_id=self.policy.principal_id,
-            kind="run",
-            tool="run_submit",
-            code=None,
-            subject_digest=retained["digest"],
-            detail={"plan_id": plan_id, "attempt_key": attempt_key},
-        )
+        if not owned:
+            row = self.store.get_run(attempt_key)
+            return self._run_view(row, replay=True)
         return {
             "status": "succeeded",
             "replay": False,
@@ -326,9 +391,23 @@ class Facade:
             "admitted_as_evidence": False,
         }
 
+    def _claim_or_wait(self, attempt_key: str, plan_id: str) -> tuple[str, str | None]:
+        deadline = time.monotonic() + 30
+        while True:
+            mode, claim_at = self.store.claim_run(
+                attempt_key=attempt_key,
+                plan_digest=plan_id,
+                principal_id=self.policy.principal_id,
+            )
+            if mode != "wait":
+                return mode, claim_at
+            if time.monotonic() > deadline:
+                raise Refusal(ATTEMPT_CONFLICT, "The attempt is still in progress.")
+            self.store.wait_run(0.05)
+
     def _tool_run_get(self, arguments: dict[str, Any]) -> dict[str, Any]:
         attempt_key = arguments.get("attempt_key")
-        if not isinstance(attempt_key, str) or not _ATTEMPT.fullmatch(attempt_key):
+        if not isinstance(attempt_key, str) or not _ATTEMPT.fullmatch(attempt_key) or ".." in attempt_key:
             raise Refusal(INVALID_ARGUMENT, "attempt_key is not a host token.")
         row = self.store.get_run(attempt_key)
         if row is None or row["principal_id"] != self.policy.principal_id:
@@ -336,6 +415,17 @@ class Facade:
         return self._run_view(row, replay=True)
 
     def _run_view(self, row: Any, *, replay: bool) -> dict[str, Any]:
+        if row is None:
+            raise Refusal(NOT_FOUND, "No run is stored under that attempt.")
+        if row["status"] == "claimed":
+            return {
+                "status": "running",
+                "replay": replay,
+                "attempt_key": row["attempt_key"],
+                "plan_id": row["plan_digest"],
+                "held": True,
+                "admitted_as_evidence": False,
+            }
         if row["status"] != "succeeded":
             raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
         return {
@@ -468,13 +558,15 @@ class Facade:
         return json.loads(blob.decode("utf-8"))
 
     def _canary_paths(self) -> list[str]:
-        canary = self.store.root / ".isolation-canary"
-        if not canary.exists():
-            canary.write_text("canary\n", encoding="utf-8")
-        host = Path("/tmp") / f"odsp-host-canary-{os_pid()}"
-        if not host.exists():
-            host.write_text("canary\n", encoding="utf-8")
-        return [str(canary), str(host), "/agent", "/home/ubuntu"]
+        private = self.store.root / ".canaries"
+        if private.is_symlink():
+            raise Refusal(STORE_UNSAFE, "A store path is a symlink.")
+        private.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(private, 0o700)
+        canary = private / secrets.token_hex(16)
+        canary.write_text("canary\n", encoding="utf-8")
+        os.chmod(canary, 0o400)
+        return [str(canary), "/agent", "/home/ubuntu"]
 
     @staticmethod
     def _digest(value: Any) -> str:
@@ -500,8 +592,3 @@ def _subject(arguments: Any) -> str | None:
             return value
     return None
 
-
-def os_pid() -> int:
-    import os
-
-    return os.getpid()

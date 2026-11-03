@@ -23,6 +23,11 @@ TOOLS: dict[str, str] = {
 
 KNOWN_GRANTS = frozenset(TOOLS.values())
 
+# Shared with the facade so the published schema and the checks cannot drift.
+ATTEMPT_KEY_PATTERN = r"^[A-Za-z0-9._:-]{1,80}$"
+NOTE_PATTERN = r"^[A-Za-z0-9 .,;:()_+\-]{0,400}$"
+MAX_ARGUMENT_DEPTH = 32
+
 # Arguments the model is allowed to send. Screening still rejects hostile values.
 ALLOWED_ARGUMENTS: dict[str, frozenset[str]] = {
     "capabilities_list": frozenset(),

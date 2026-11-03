@@ -3,9 +3,14 @@
 """Companion setup inside a fresh user, mount, pid, and net namespace.
 
 This process is started by the kernel through a fixed argv. It is not an MCP
-tool. It bind-mounts the interpreter tree read-only, hides the rest of the
-host, then execs a pinned script. It never falls back to running that script
-on the host.
+tool. It builds a minimal read-only root (the Python interpreter, its standard
+library, and the libraries those need), pivot_roots into it, unmounts the old
+root, drops privileges, then execs a pinned script. It never falls back to
+running that script on the host.
+
+Seccomp is not applied. A filter that still lets this CPython build run needs
+a reviewed syscall allowlist; inventing one here would either break the
+instrument or pretend to confine it. That step is BLOCKED on that allowlist.
 """
 
 from __future__ import annotations
@@ -13,6 +18,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import resource
 import sys
 
 MS_NOSUID = 2
@@ -20,6 +26,12 @@ MS_NODEV = 4
 MS_BIND = 4096
 MS_RDONLY = 1
 MS_REMOUNT = 32
+MS_REC = 16384
+MS_PRIVATE = 1 << 18
+MNT_DETACH = 2
+PR_CAPBSET_DROP = 24
+PR_SET_NO_NEW_PRIVS = 38
+_CAP_VERSION_3 = 0x20080522
 
 _LIBC = ctypes.CDLL("libc.so.6", use_errno=True)
 _LIBC.mount.argtypes = [
@@ -30,8 +42,26 @@ _LIBC.mount.argtypes = [
     ctypes.c_void_p,
 ]
 _LIBC.mount.restype = ctypes.c_int
+_LIBC.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
+_LIBC.umount2.restype = ctypes.c_int
+_LIBC.pivot_root.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+_LIBC.pivot_root.restype = ctypes.c_int
+_LIBC.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+_LIBC.prctl.restype = ctypes.c_int
+_LIBC.syscall.restype = ctypes.c_long
+_LIBC.syscall.argtypes = [ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
 
-_ALLOWED_FILES = {"covariance.py", "probe.py"}
+_ALLOWED_FILES = {"covariance.py", "probe.py", "canonical.py"}
+_BIND_FILES = (
+    "/usr/bin/python3.12",
+    "/lib/x86_64-linux-gnu/libc.so.6",
+    "/lib/x86_64-linux-gnu/libm.so.6",
+    "/lib/x86_64-linux-gnu/libz.so.1",
+    "/lib/x86_64-linux-gnu/libexpat.so.1",
+    "/lib/x86_64-linux-gnu/libcrypto.so.3",
+    "/lib64/ld-linux-x86-64.so.2",
+)
+_BIND_DIRS = ("/usr/lib/python3.12",)
 _SCRUBBED = {
     "PATH": "/usr/bin:/bin",
     "LANG": "C.UTF-8",
@@ -39,13 +69,26 @@ _SCRUBBED = {
     "PYTHONNOUSERSITE": "1",
     "PYTHONDONTWRITEBYTECODE": "1",
     "PYTHONSAFEPATH": "1",
+    "PYTHONPATH": "/app",
     "HOME": "/tmp",
     "TMPDIR": "/tmp",
 }
 
 
+class _CapHeader(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("pid", ctypes.c_int)]
+
+
+class _CapData(ctypes.Structure):
+    _fields_ = [
+        ("effective", ctypes.c_uint32),
+        ("permitted", ctypes.c_uint32),
+        ("inheritable", ctypes.c_uint32),
+    ]
+
+
 def fail(detail: str) -> None:
-    sys.stdout.write(json.dumps({"ok": False, "detail": detail[:300]}))
+    sys.stdout.write(json.dumps({"ok": False, "origin": "helper", "detail": detail[:300]}))
     raise SystemExit(2)
 
 
@@ -57,9 +100,33 @@ def mount(source: bytes, target: str, fstype: bytes | None, flags: int, data: by
 
 
 def bind_readonly(source: str, target: str) -> None:
-    os.makedirs(target, exist_ok=True)
-    mount(source.encode(), target, None, MS_BIND)
-    mount(source.encode(), target, None, MS_BIND | MS_REMOUNT | MS_RDONLY)
+    real = os.path.realpath(source)
+    parent = os.path.dirname(target)
+    os.makedirs(parent, exist_ok=True)
+    if os.path.isdir(real):
+        os.makedirs(target, exist_ok=True)
+    elif not os.path.exists(target):
+        open(target, "ab").close()
+    mount(real.encode(), target, None, MS_BIND)
+    mount(real.encode(), target, None, MS_BIND | MS_REMOUNT | MS_RDONLY)
+
+
+def drop_privileges() -> None:
+    if _LIBC.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+        fail("no_new_privs")
+    for cap in range(64):
+        _LIBC.prctl(PR_CAPBSET_DROP, cap, 0, 0, 0)
+    header = _CapHeader(_CAP_VERSION_3, 0)
+    data = (_CapData * 2)()
+    if _LIBC.syscall(126, ctypes.byref(header), ctypes.byref(data)) != 0:
+        fail("capset")
+    try:
+        resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
+        resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (16 * 1024 * 1024, 16 * 1024 * 1024))
+        resource.setrlimit(resource.RLIMIT_NPROC, (16, 16))
+    except (ValueError, OSError):
+        fail("rlimit")
 
 
 def main() -> None:
@@ -72,7 +139,7 @@ def main() -> None:
     suffix = root.removeprefix("/tmp/odsp-ns-")
     if not suffix or not suffix.replace("_", "").isalnum() or "/" in suffix:
         fail("helper root")
-    if not os.path.isdir(root):
+    if not os.path.isdir(root) or os.path.islink(root):
         fail("helper root missing")
     files = request["files"]
     if not isinstance(files, dict) or set(files) - _ALLOWED_FILES:
@@ -80,12 +147,17 @@ def main() -> None:
     entry = request["entry"]
     if entry not in _ALLOWED_FILES or entry not in files:
         fail("helper entry")
-    for name in ("usr", "lib", "lib64", "tmp", "proc", "app"):
-        os.makedirs(os.path.join(root, name), exist_ok=True)
     try:
-        bind_readonly("/usr", os.path.join(root, "usr"))
-        bind_readonly("/lib", os.path.join(root, "lib"))
-        bind_readonly("/lib64", os.path.join(root, "lib64"))
+        if _LIBC.mount(b"none", b"/", None, MS_REC | MS_PRIVATE, None) != 0:
+            fail("mount private")
+        os.makedirs(root + "/put_old", exist_ok=True)
+        mount(root.encode(), root, None, MS_BIND)
+        for path in _BIND_FILES:
+            bind_readonly(path, root + path)
+        for path in _BIND_DIRS:
+            bind_readonly(path, root + path)
+        for name in ("tmp", "proc", "app"):
+            os.makedirs(os.path.join(root, name), exist_ok=True)
         mount(b"proc", os.path.join(root, "proc"), b"proc", 0)
         mount(b"tmpfs", os.path.join(root, "tmp"), b"tmpfs", MS_NOSUID | MS_NODEV, b"size=32m")
     except OSError as exc:
@@ -102,9 +174,26 @@ def main() -> None:
     with open(job_path, "w", encoding="utf-8") as handle:
         json.dump(request["job"], handle)
     os.chmod(job_path, 0o444)
-    os.chroot(root)
+    if _LIBC.pivot_root(root.encode(), (root + "/put_old").encode()) != 0:
+        fail("pivot_root")
     os.chdir("/")
-    os.execve("/usr/bin/python3", ["/usr/bin/python3", "-I", "-B", f"/app/{entry}"], _SCRUBBED)
+    if _LIBC.umount2(b"/put_old", MNT_DETACH) != 0:
+        fail("umount put_old")
+    try:
+        os.rmdir("/put_old")
+    except OSError:
+        fail("rmdir put_old")
+    # The pinned files are in place. /tmp stays a separate tmpfs.
+    try:
+        mount(b"/", "/", None, MS_BIND | MS_REMOUNT | MS_RDONLY)
+    except OSError as exc:
+        fail(f"mount {exc.errno}")
+    drop_privileges()
+    os.execve(
+        "/usr/bin/python3.12",
+        ["/usr/bin/python3.12", "-I", "-B", f"/app/{entry}"],
+        _SCRUBBED,
+    )
     fail("exec")
 
 
@@ -113,5 +202,5 @@ if __name__ == "__main__":
         main()
     except SystemExit:
         raise
-    except Exception:
-        fail("helper exception")
+    except Exception as exc:
+        fail(type(exc).__name__)

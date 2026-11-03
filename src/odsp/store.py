@@ -11,36 +11,64 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from odsp.canonical import canonical_bytes, sha256_digest
 from odsp.instruments.covariance import validate_capture
-from odsp.refusals import DIGEST_MISMATCH, INVALID_ARGUMENT, NOT_FOUND, Refusal
+from odsp.refusals import ATTEMPT_CONFLICT, ATTEMPT_LIMIT, DIGEST_MISMATCH, INVALID_ARGUMENT, NOT_FOUND, Refusal, STORE_UNSAFE
 
 _DIGEST = __import__("re").compile(r"^sha256:([0-9a-f]{64})$")
+MAX_ATTEMPTS_PER_PLAN = 8
+CLAIM_TTL_SECONDS = 30
+
+
+class JournalError(Exception):
+    """The SQLite row and the JSONL line were not both durable."""
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _claim_expired(created_at: str) -> bool:
+    created = datetime.strptime(created_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - created > timedelta(seconds=CLAIM_TTL_SECONDS)
+
+
+def _reject_symlink_chain(path: Path) -> None:
+    current = Path(path.anchor)
+    parts = path.parts[1:]
+    for part in parts:
+        current = current / part
+        if current.is_symlink():
+            raise Refusal(STORE_UNSAFE, "A store path is a symlink.")
+
+
 class Store:
     def __init__(self, root: Path) -> None:
-        self.root = root.resolve()
+        self.root = Path(os.path.abspath(root))
+        _reject_symlink_chain(self.root)
         self.root.mkdir(parents=True, exist_ok=True)
         os.chmod(self.root, 0o700)
-        (self.root / "blobs").mkdir(exist_ok=True)
-        (self.root / "receipts").mkdir(exist_ok=True)
-        journal = self.root / "journal"
-        journal.mkdir(exist_ok=True)
-        self.jsonl_path = journal / "audit.jsonl"
-        self.db_path = journal / "audit.sqlite"
-        self._lock = threading.Lock()
-        self._db = sqlite3.connect(self.db_path, check_same_thread=False)
+        for name in ("blobs", "receipts", "journal"):
+            path = self.root / name
+            if path.is_symlink():
+                raise Refusal(STORE_UNSAFE, "A store directory is a symlink.")
+            path.mkdir(exist_ok=True)
+            os.chmod(path, 0o700)
+        self._sweep_partial_blobs()
+        self.jsonl_path = self.root / "journal" / "audit.jsonl"
+        self.db_path = self.root / "journal" / "audit.sqlite"
+        self._lock = threading.RLock()
+        self._cv = threading.Condition(self._lock)
+        # Autocommit. Multi-statement work starts an explicit transaction and
+        # commits only after the JSONL append succeeds.
+        self._db = sqlite3.connect(self.db_path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA busy_timeout=5000")
@@ -163,18 +191,11 @@ class Store:
         retained_by: str,
     ) -> dict[str, Any]:
         path = self.blob_path(digest)
+        if path.parent.is_symlink() or path.is_symlink():
+            raise Refusal(STORE_UNSAFE, "A store path is a symlink.")
         path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists():
-            existing = path.read_bytes()
-            if existing != body:
-                raise Refusal(DIGEST_MISMATCH, "Content address already stores different bytes.")
-        else:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o444)
-            try:
-                os.write(fd, body)
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+        os.chmod(path.parent, 0o700)
+        self._write_blob_atomic(path, body)
         retained_at = _now()
         receipt = {
             "schema": "odsp.receipt.v1",
@@ -230,9 +251,14 @@ class Store:
         return receipt
 
     def artifact_row(self, digest: str) -> sqlite3.Row | None:
-        return self._db.execute("SELECT * FROM artifacts WHERE digest = ?", (digest,)).fetchone()
+        with self._lock:
+            return self._db.execute("SELECT * FROM artifacts WHERE digest = ?", (digest,)).fetchone()
 
     def list_visible(self, principal_id: str, *, kind: str | None, limit: int, offset: int) -> list[dict[str, Any]]:
+        with self._lock:
+            return self._list_visible(principal_id, kind=kind, limit=limit, offset=offset)
+
+    def _list_visible(self, principal_id: str, *, kind: str | None, limit: int, offset: int) -> list[dict[str, Any]]:
         if kind is None:
             rows = self._db.execute(
                 """
@@ -283,7 +309,8 @@ class Store:
         return {"plan_id": digest, "digest": digest, "status": status, "created_at": created_at}
 
     def get_plan(self, digest: str) -> sqlite3.Row:
-        row = self._db.execute("SELECT * FROM plans WHERE digest = ?", (digest,)).fetchone()
+        with self._lock:
+            row = self._db.execute("SELECT * FROM plans WHERE digest = ?", (digest,)).fetchone()
         if row is None:
             raise Refusal(NOT_FOUND, "No plan is stored under that digest.")
         return row
@@ -317,31 +344,120 @@ class Store:
         }
 
     def is_admitted(self, digest: str) -> bool:
-        row = self._db.execute("SELECT plan_digest FROM admissions WHERE plan_digest = ?", (digest,)).fetchone()
+        with self._lock:
+            row = self._db.execute("SELECT plan_digest FROM admissions WHERE plan_digest = ?", (digest,)).fetchone()
         return row is not None
 
     def get_run(self, attempt_key: str) -> sqlite3.Row | None:
-        return self._db.execute("SELECT * FROM runs WHERE attempt_key = ?", (attempt_key,)).fetchone()
+        with self._lock:
+            return self._db.execute("SELECT * FROM runs WHERE attempt_key = ?", (attempt_key,)).fetchone()
 
-    def put_run(
+    def claim_run(self, *, attempt_key: str, plan_digest: str, principal_id: str) -> tuple[str, str | None]:
+        """Claim an attempt before any instrument spawn.
+
+        Returns ("execute", created_at) for the single owner, ("replay", None)
+        when that attempt already finished, or ("wait", None) when another
+        caller owns a live claim. IntegrityError from a lost insert is a wait
+        or a replay, never a second execution. A plan may have at most
+        MAX_ATTEMPTS_PER_PLAN distinct attempt keys. A claim still marked
+        claimed after CLAIM_TTL_SECONDS can be taken over.
+        """
+        now = _now()
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                try:
+                    row = self._db.execute("SELECT * FROM runs WHERE attempt_key = ?", (attempt_key,)).fetchone()
+                except sqlite3.IntegrityError:
+                    self._db.rollback()
+                    return self._conflict_result(attempt_key, plan_digest, principal_id)
+                if row is None:
+                    count = self._db.execute(
+                        "SELECT COUNT(*) AS n FROM runs WHERE plan_digest = ?",
+                        (plan_digest,),
+                    ).fetchone()["n"]
+                    if count >= MAX_ATTEMPTS_PER_PLAN:
+                        self._db.rollback()
+                        raise Refusal(ATTEMPT_LIMIT, "That plan has used its attempt limit.")
+                    try:
+                        self._db.execute(
+                            """
+                            INSERT INTO runs (attempt_key, plan_digest, principal_id, status, result_digest, detail, created_at)
+                            VALUES (?, ?, ?, 'claimed', NULL, ?, ?)
+                            """,
+                            (attempt_key, plan_digest, principal_id, canonical_bytes({"phase": "claimed"}).decode("ascii"), now),
+                        )
+                    except sqlite3.IntegrityError:
+                        self._db.rollback()
+                        return self._conflict_result(attempt_key, plan_digest, principal_id)
+                    self._db.commit()
+                    return ("execute", now)
+                if row["principal_id"] != principal_id or row["plan_digest"] != plan_digest:
+                    self._db.rollback()
+                    raise Refusal(ATTEMPT_CONFLICT, "attempt_key is already bound to a different run.")
+                if row["status"] in {"succeeded", "failed"}:
+                    self._db.rollback()
+                    return ("replay", None)
+                if _claim_expired(row["created_at"]):
+                    self._db.execute(
+                        "UPDATE runs SET created_at = ? WHERE attempt_key = ? AND status = 'claimed'",
+                        (now, attempt_key),
+                    )
+                    self._db.commit()
+                    return ("execute", now)
+                self._db.rollback()
+                return ("wait", None)
+            except Refusal:
+                raise
+            except sqlite3.IntegrityError:
+                self._db.rollback()
+                return self._conflict_result(attempt_key, plan_digest, principal_id)
+            except Exception:
+                self._db.rollback()
+                raise
+
+    def _conflict_result(self, attempt_key: str, plan_digest: str, principal_id: str) -> tuple[str, str | None]:
+        row = self._db.execute("SELECT * FROM runs WHERE attempt_key = ?", (attempt_key,)).fetchone()
+        if row is None:
+            return ("wait", None)
+        if row["principal_id"] != principal_id or row["plan_digest"] != plan_digest:
+            raise Refusal(ATTEMPT_CONFLICT, "attempt_key is already bound to a different run.")
+        if row["status"] in {"succeeded", "failed"}:
+            return ("replay", None)
+        return ("wait", None)
+
+    def finish_run(
         self,
         *,
         attempt_key: str,
-        plan_digest: str,
-        principal_id: str,
+        created_at: str,
         status: str,
         result_digest: str | None,
         detail: dict[str, Any],
-    ) -> None:
-        with self._lock:
-            self._db.execute(
+    ) -> bool:
+        with self._cv:
+            cursor = self._db.execute(
                 """
-                INSERT INTO runs (attempt_key, plan_digest, principal_id, status, result_digest, detail, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                UPDATE runs
+                SET status = ?, result_digest = ?, detail = ?
+                WHERE attempt_key = ? AND status = 'claimed' AND created_at = ?
                 """,
-                (attempt_key, plan_digest, principal_id, status, result_digest, canonical_bytes(detail).decode("ascii"), _now()),
+                (status, result_digest, canonical_bytes(detail).decode("ascii"), attempt_key, created_at),
             )
-            self._db.commit()
+            self._cv.notify_all()
+            return cursor.rowcount == 1
+
+    def release_run(self, *, attempt_key: str, created_at: str) -> None:
+        with self._cv:
+            self._db.execute(
+                "DELETE FROM runs WHERE attempt_key = ? AND status = 'claimed' AND created_at = ?",
+                (attempt_key, created_at),
+            )
+            self._cv.notify_all()
+
+    def wait_run(self, timeout: float) -> None:
+        with self._cv:
+            self._cv.wait(timeout=timeout)
 
     def put_review(self, *, review_id: str, principal_id: str, subject_digest: str, note: str) -> dict[str, Any]:
         created_at = _now()
@@ -422,35 +538,120 @@ class Store:
         ts = _now()
         encoded = canonical_bytes(detail).decode("ascii")
         with self._lock:
-            cursor = self._db.execute(
-                """
-                INSERT INTO audit (ts, principal_id, kind, tool, code, subject_digest, detail)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (ts, principal_id, kind, tool, code, subject_digest, encoded),
-            )
-            seq = cursor.lastrowid
-            event = {
-                "seq": seq,
-                "ts": ts,
-                "principal_id": principal_id,
-                "kind": kind,
-                "tool": tool,
-                "code": code,
-                "subject_digest": subject_digest,
-                "detail": detail,
-            }
-            self._append_jsonl(event)
-            self._db.commit()
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                cursor = self._db.execute(
+                    """
+                    INSERT INTO audit (ts, principal_id, kind, tool, code, subject_digest, detail)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (ts, principal_id, kind, tool, code, subject_digest, encoded),
+                )
+                seq = cursor.lastrowid
+                event = {
+                    "seq": seq,
+                    "ts": ts,
+                    "principal_id": principal_id,
+                    "kind": kind,
+                    "tool": tool,
+                    "code": code,
+                    "subject_digest": subject_digest,
+                    "detail": detail,
+                }
+                self._append_jsonl(event)
+                self._db.commit()
+            except Exception as exc:
+                self._db.rollback()
+                raise JournalError("audit journal write failed") from exc
 
     def _append_jsonl(self, event: dict[str, Any]) -> None:
         line = canonical_bytes(event) + b"\n"
         fd = os.open(self.jsonl_path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o644)
         try:
-            os.write(fd, line)
+            start = os.lseek(fd, 0, os.SEEK_END)
+            written = 0
+            while written < len(line):
+                count = os.write(fd, line[written:])
+                if count <= 0:
+                    os.ftruncate(fd, start)
+                    raise OSError("short audit write")
+                written += count
             os.fsync(fd)
+        except Exception:
+            try:
+                os.ftruncate(fd, start)
+                os.fsync(fd)
+            except (OSError, UnboundLocalError):
+                pass
+            raise
         finally:
             os.close(fd)
+
+    def journal_consistent(self) -> bool:
+        rows = self._db.execute("SELECT seq FROM audit ORDER BY seq").fetchall()
+        if not self.jsonl_path.exists():
+            return len(rows) == 0
+        text = self.jsonl_path.read_text(encoding="utf-8")
+        lines = [line for line in text.splitlines() if line.strip()]
+        if len(lines) != len(rows):
+            return False
+        for row, line in zip(rows, lines):
+            event = json.loads(line)
+            if event.get("seq") != row["seq"]:
+                return False
+        return True
+
+    def _write_blob_atomic(self, path: Path, body: bytes) -> None:
+        if path.is_symlink():
+            raise Refusal(STORE_UNSAFE, "A store path is a symlink.")
+        if path.exists():
+            existing = path.read_bytes()
+            if existing != body:
+                raise Refusal(DIGEST_MISMATCH, "Content address already stores different bytes.")
+            return
+        tmp = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        try:
+            written = 0
+            while written < len(body):
+                count = os.write(fd, body[written:])
+                if count <= 0:
+                    raise OSError("short blob write")
+                written += count
+            os.fsync(fd)
+        except Exception:
+            os.close(fd)
+            os.unlink(tmp)
+            raise
+        os.close(fd)
+        os.chmod(tmp, 0o444)
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            os.unlink(tmp)
+            existing = path.read_bytes()
+            if existing != body:
+                raise Refusal(DIGEST_MISMATCH, "Content address already stores different bytes.")
+            return
+        except Exception:
+            if tmp.exists():
+                os.unlink(tmp)
+            raise
+        os.unlink(tmp)
+        dirfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dirfd)
+        finally:
+            os.close(dirfd)
+
+    def _sweep_partial_blobs(self) -> None:
+        blobs = self.root / "blobs"
+        if not blobs.is_dir() or blobs.is_symlink():
+            return
+        for tmp in blobs.rglob("*.tmp"):
+            if tmp.is_symlink() or not tmp.is_file():
+                continue
+            tmp.unlink()
 
     def audit_events(self) -> list[dict[str, Any]]:
         rows = self._db.execute(
