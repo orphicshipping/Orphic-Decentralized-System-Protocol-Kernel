@@ -99,3 +99,13 @@ Alternatives: allow any multiset of types; or keep one capture type per instrume
 Reason: the mandate allows a cross-domain plan only when every input is retained and every instrument is granted. Order makes the binding testable.
 
 Reversibility: drop `capture_types` and the example instrument.
+
+## D11. Restart recovery is an operator hold, not a second execution
+
+Decision: `odsp.operator recover` sets a claimed run to `recovery_hold`. `claim_run` then refuses it. Opening a second `Store` does not do this by itself, so a live owner's claim is unchanged. Checkpoint is a tar of blobs, receipts, and the journal. The review page is a static HTML file with no resolve control.
+
+Alternatives: convert every dead claim to `recovery_hold` inside `Store.__init__`; or keep automatic takeover as the only recovery.
+
+Reason: automatic conversion on every open would freeze claims that the N1 protocol still owns in-process. A crash is recovered by the operator, and that action is audited. Two-uid separation is BLOCKED until a second account exists. Prerequisite: an operator uid that cannot be read by the facade uid.
+
+Reversibility: `Store.__init__` can call the same hold for dead owners later without changing the refusal code.
