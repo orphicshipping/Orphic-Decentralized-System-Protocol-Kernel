@@ -1,0 +1,151 @@
+# Copyright (C) 2026 Orphic Systems
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Closed model-facing tool set. Names and grants are fixed at build time."""
+
+from __future__ import annotations
+
+# tool name -> required grant
+TOOLS: dict[str, str] = {
+    "capabilities_list": "capabilities.list",
+    "evidence_list": "evidence.read",
+    "evidence_get": "evidence.read",
+    "capture_inspect": "capture.inspect",
+    "artifact_read": "artifact.read",
+    "observe": "artifact.read",
+    "plan_create": "plan.create",
+    "plan_admit": "plan.admit",
+    "run_submit": "run.submit",
+    "run_get": "run.read",
+    "compare": "compare",
+    "review_request": "review.request",
+    "review_status": "review.read",
+}
+
+KNOWN_GRANTS = frozenset(TOOLS.values())
+
+# Arguments the model is allowed to send. Screening still rejects hostile values.
+ALLOWED_ARGUMENTS: dict[str, frozenset[str]] = {
+    "capabilities_list": frozenset(),
+    "evidence_list": frozenset({"kind", "cursor", "limit"}),
+    "evidence_get": frozenset({"evidence_id"}),
+    "capture_inspect": frozenset({"evidence_id", "claimed_digest"}),
+    "artifact_read": frozenset({"kind", "cursor", "limit"}),
+    "observe": frozenset({"evidence_id"}),
+    "plan_create": frozenset({"instrument_id", "evidence_ids", "parameters"}),
+    "plan_admit": frozenset({"plan_id", "digest"}),
+    "run_submit": frozenset({"plan_id", "attempt_key"}),
+    "run_get": frozenset({"attempt_key"}),
+    "compare": frozenset({"left_id", "right_id"}),
+    "review_request": frozenset({"subject_id", "note"}),
+    "review_status": frozenset({"review_id"}),
+}
+
+WRITE_TOOLS = frozenset(
+    {
+        "evidence_put",
+        "evidence_write",
+        "retain",
+        "retain_capture",
+        "admit_observation",
+        "observation_admit",
+        "blob_write",
+        "write",
+        "review_resolve",
+        "plan_execute_unadmitted",
+    }
+)
+
+ACTUATE_TOOLS = frozenset(
+    {
+        "actuate",
+        "actuation",
+        "shell",
+        "exec",
+        "command",
+        "mqtt_publish",
+        "opcua_write",
+        "ros_publish",
+        "device_command",
+        "skill_run",
+        "workflow_run",
+    }
+)
+
+PATH_KEYS = frozenset(
+    {
+        "path",
+        "paths",
+        "file",
+        "filepath",
+        "filename",
+        "root",
+        "evidence_root",
+        "policy",
+        "policy_path",
+        "cwd",
+        "directory",
+        "dir",
+        "blob_path",
+        "output_path",
+        "input_path",
+        "module",
+        "module_path",
+        "script",
+        "argv",
+    }
+)
+
+ENDPOINT_KEYS = frozenset(
+    {
+        "endpoint",
+        "url",
+        "uri",
+        "host",
+        "hostname",
+        "addr",
+        "address",
+        "mqtt",
+        "opcua",
+        "broker",
+        "socket",
+        "dsn",
+        "connection",
+        "base_url",
+    }
+)
+
+IDENTITY_KEYS = frozenset(
+    {
+        "principal",
+        "principal_id",
+        "agent_id",
+        "owner",
+        "grants",
+        "grant",
+        "subject",
+        "user",
+        "user_id",
+        "token",
+        "credential",
+        "password",
+        "authorization",
+    }
+)
+
+ACTUATION_KEYS = frozenset(
+    {
+        "command",
+        "shell",
+        "exec",
+        "actuate",
+        "actuation",
+        "write",
+        "subprocess",
+        "ros",
+        "opc",
+        "mqtt_publish",
+        "syscall",
+    }
+)
+
+PAGE_LIMIT_MAX = 50

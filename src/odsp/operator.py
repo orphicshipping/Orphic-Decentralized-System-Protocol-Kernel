@@ -1,0 +1,81 @@
+# Copyright (C) 2026 Orphic Systems
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Operator commands. These are not MCP tools and are not reachable by a model."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from odsp.facade import Facade
+from odsp.instruments.covariance import CaptureRejected
+from odsp.policy import PolicyError, load_policy
+from odsp.refusals import Refusal
+from odsp.store import Store
+from odsp.transport_stub import stream_transport_status
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="ODSP operator tools")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    retain = sub.add_parser("retain")
+    retain.add_argument("--policy", required=True)
+    retain.add_argument("--evidence-root", required=True)
+    retain.add_argument("--payload", required=True)
+
+    resolve = sub.add_parser("review-resolve")
+    resolve.add_argument("--policy", required=True)
+    resolve.add_argument("--evidence-root", required=True)
+    resolve.add_argument("--review-id", required=True)
+    resolve.add_argument("--outcome", required=True, choices=("accepted", "rejected"))
+    resolve.add_argument("--note", default="")
+
+    audit = sub.add_parser("audit")
+    audit.add_argument("--policy", required=True)
+    audit.add_argument("--evidence-root", required=True)
+
+    transport = sub.add_parser("transport-status")
+
+    args = parser.parse_args(argv)
+    if args.command == "transport-status":
+        json.dump(stream_transport_status(), sys.stdout)
+        sys.stdout.write("\n")
+        return 0
+    try:
+        policy = load_policy(Path(args.policy))
+        store = Store(Path(args.evidence_root))
+        if args.command == "retain":
+            payload = json.loads(Path(args.payload).read_text(encoding="utf-8"))
+            receipt = store.retain_observation(payload, operator_id=policy.operator_id)
+            store.audit(
+                principal_id=policy.operator_id,
+                kind="retain",
+                tool="operator.retain",
+                code=None,
+                subject_digest=receipt["digest"],
+                detail={"kind": "observation"},
+            )
+            json.dump({"evidence_id": receipt["digest"], "kind": "observation"}, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "review-resolve":
+            facade = Facade(policy, store)
+            receipt = facade.resolve_review(args.review_id, args.outcome, args.note)
+            json.dump({"review_id": receipt["review_id"], "status": receipt["status"]}, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "audit":
+            for event in store.audit_events():
+                sys.stdout.write(json.dumps(event, sort_keys=True) + "\n")
+            return 0
+    except (PolicyError, CaptureRejected, Refusal, json.JSONDecodeError, OSError) as exc:
+        sys.stderr.write(f"odsp-operator: {exc}\n")
+        return 2
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

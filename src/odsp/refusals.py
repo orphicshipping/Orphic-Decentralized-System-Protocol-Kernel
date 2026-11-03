@@ -1,0 +1,39 @@
+# Copyright (C) 2026 Orphic Systems
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Final refusals. A model must not retry these as if they were transport errors."""
+
+from __future__ import annotations
+
+
+class Refusal(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.final = True
+
+    def as_dict(self) -> dict[str, object]:
+        return {"final": True, "code": self.code, "message": self.message}
+
+
+MISSING_GRANT = "missing_grant"
+DIGEST_MISMATCH = "digest_mismatch"
+UNADMITTED_PLAN = "unadmitted_plan"
+MODEL_SUPPLIED_PATH = "model_supplied_path"
+MODEL_SUPPLIED_ENDPOINT = "model_supplied_endpoint"
+WRITE_FORBIDDEN = "write_forbidden"
+ACTUATION_FORBIDDEN = "actuation_forbidden"
+UNTRUSTED_IDENTITY = "untrusted_identity_field"
+ISOLATION_UNAVAILABLE = "isolation_unavailable"
+PIN_MISMATCH = "pin_mismatch"
+CLOSED_SURFACE = "closed_surface"
+UNEXPECTED_ARGUMENT = "unexpected_argument"
+INVALID_ARGUMENT = "invalid_argument"
+NOT_FOUND = "not_found"
+BINDING_REJECTED = "binding_rejected"
+PRINCIPAL_MISMATCH = "principal_mismatch"
+ATTEMPT_CONFLICT = "attempt_conflict"
+WORKER_FAILED = "worker_failed"
+NOT_A_CAPTURE = "not_a_capture"
+NOT_A_RESULT = "not_a_result"
+STREAM_NOT_ENABLED = "stream_transport_not_enabled"
