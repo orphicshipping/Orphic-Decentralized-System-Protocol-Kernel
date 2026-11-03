@@ -109,3 +109,13 @@ Alternatives: convert every dead claim to `recovery_hold` inside `Store.__init__
 Reason: automatic conversion on every open would freeze claims that the N1 protocol still owns in-process. A crash is recovered by the operator, and that action is audited. Two-uid separation is BLOCKED until a second account exists. Prerequisite: an operator uid that cannot be read by the facade uid.
 
 Reversibility: `Store.__init__` can call the same hold for dead owners later without changing the refusal code.
+
+## D12. Seccomp stays BLOCKED until the draft is reviewed
+
+Decision: `scripts/trace-seccomp.sh` records a syscall draft with `strace` and does not install a filter. The companion does not call seccomp.
+
+Alternatives: apply the raw strace output as an allowlist; or ship a guessed CPython filter.
+
+Reason: a guessed filter either breaks the instrument or looks tighter than it is. Prerequisite: a reviewed allowlist for this CPython build, produced from the draft and checked against the pinned instruments.
+
+Reversibility: the helper can load a reviewed allowlist later. The draft script stays.
