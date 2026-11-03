@@ -1,0 +1,32 @@
+{
+  "schema": "odsp.capability_map.v1",
+  "authorizes_execution": false,
+  "tools": [
+    "capabilities_list",
+    "evidence_list",
+    "evidence_get",
+    "capture_inspect",
+    "artifact_read",
+    "observe",
+    "plan_create",
+    "run_submit",
+    "run_get",
+    "compare",
+    "review_request",
+    "review_status"
+  ],
+  "grants": {
+    "capabilities_list": "capabilities.list",
+    "evidence_list": "evidence.read",
+    "evidence_get": "evidence.read",
+    "capture_inspect": "capture.inspect",
+    "artifact_read": "artifact.read",
+    "observe": "artifact.read",
+    "plan_create": "plan.create",
+    "run_submit": "run.submit",
+    "run_get": "run.read",
+    "compare": "compare",
+    "review_request": "review.request",
+    "review_status": "review.read"
+  }
+}
