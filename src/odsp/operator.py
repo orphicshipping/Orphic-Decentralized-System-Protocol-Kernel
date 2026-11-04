@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from odsp.panel import stage_rows, views
 from odsp.instruments.covariance import CaptureRejected
 from odsp.policy import PolicyError, load_policy
 from odsp.refusals import MISSING_GRANT, Refusal
-from odsp.store import JournalError, Store
+from odsp.store import JournalError, Store, is_sqlite_busy
 from odsp.transport_stub import stream_transport_status
 
 
@@ -110,6 +111,22 @@ def main(argv: list[str] | None = None) -> int:
     release_activate.add_argument("--scope", required=True)
     release_activate.add_argument("--digest", required=True)
     release_activate.add_argument("--minimum-grade", required=True)
+
+    release_supersede = sub.add_parser("release-supersede")
+    release_supersede.add_argument("--policy", required=True)
+    release_supersede.add_argument("--evidence-root", required=True)
+    release_supersede.add_argument("--scope", required=True)
+    release_supersede.add_argument("--digest", required=True)
+
+    release_recall = sub.add_parser("release-recall")
+    release_recall.add_argument("--policy", required=True)
+    release_recall.add_argument("--evidence-root", required=True)
+    release_recall.add_argument("--scope", required=True)
+
+    release_clear = sub.add_parser("release-session-clear")
+    release_clear.add_argument("--policy", required=True)
+    release_clear.add_argument("--evidence-root", required=True)
+    release_clear.add_argument("--principal", required=True)
 
     args = parser.parse_args(argv)
     if args.command == "transport-status":
@@ -272,11 +289,46 @@ def main(argv: list[str] | None = None) -> int:
             json.dump(receipt, sys.stdout)
             sys.stdout.write("\n")
             return 0
+        if args.command == "release-supersede":
+            if not policy.has("operator.release_supersede"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot supersede a release.")
+            from odsp.release import supersede
+
+            receipt = supersede(store, scope=args.scope, digest=args.digest, actor=policy.principal_id)
+            json.dump(receipt, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "release-recall":
+            if not policy.has("operator.release_recall"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot recall a release.")
+            from odsp.release import recall
+
+            receipt = recall(store, scope=args.scope, actor=policy.principal_id)
+            json.dump(receipt, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "release-session-clear":
+            if not policy.has("operator.release_session_clear"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot clear a stale release pin.")
+            from odsp.release import clear_stale_principal
+
+            receipt = clear_stale_principal(store, args.principal, actor=policy.principal_id)
+            json.dump(receipt, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
         if args.command == "audit":
             for event in store.audit_events():
                 sys.stdout.write(json.dumps(event, sort_keys=True) + "\n")
             return 0
-    except (PolicyError, CaptureRejected, Refusal, JournalError, json.JSONDecodeError, OSError) as exc:
+    except sqlite3.OperationalError as exc:
+        if is_sqlite_busy(exc):
+            sys.stderr.write("odsp-operator: store_busy: The store is busy. Retry the request.\n")
+            return 2
+        raise
+    except Refusal as exc:
+        sys.stderr.write(f"odsp-operator: {exc.code}: {exc}\n")
+        return 2
+    except (PolicyError, CaptureRejected, JournalError, json.JSONDecodeError, OSError) as exc:
         sys.stderr.write(f"odsp-operator: {exc}\n")
         return 2
     finally:

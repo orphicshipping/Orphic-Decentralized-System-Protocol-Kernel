@@ -402,9 +402,16 @@ class ReleaseManifestTest(OdspTest):
         member, world = self._member()
         first = seal(world.store, _body(member), actor="operator.release")
         attest(world.store, digest=first["digest"], grade="attested", evidence_digest=member, actor="operator.release")
-        again = seal(world.store, _body(member), actor="operator.release")
-        self.assertEqual(again["digest"], first["digest"])
-        self.assertEqual(again["grade"], "attested")
+        before = len([event for event in world.store.audit_events() if event["tool"] == "operator.release_seal"])
+        with self.assertRaises(Refusal) as again:
+            seal(world.store, _body(member), actor="operator.release")
+        self.assertEqual(again.exception.code, "release_already_sealed")
+        self.assertEqual(again.exception.message, "That release is already sealed.")
+        self.assertEqual(current_grade(world.store, first["digest"]), "attested")
+        self.assertEqual(
+            len([event for event in world.store.audit_events() if event["tool"] == "operator.release_seal"]),
+            before,
+        )
 
     def test_a_non_finite_manifest_is_a_refusal(self) -> None:
         member, world = self._member()

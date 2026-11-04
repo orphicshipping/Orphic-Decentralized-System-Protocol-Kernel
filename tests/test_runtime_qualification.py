@@ -13,6 +13,14 @@ from tests.support import OdspTest
 _RECEIPT = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "runtime-qualification.json"
 
 
+def julia_block_reason(receipt: dict[str, object]) -> str:
+    """A wrong binary is a version mismatch. Absence is the only 'not installed'."""
+    observed = receipt.get("observed_version")
+    if isinstance(observed, str) and observed:
+        return f"BLOCKED julia version mismatch: expected 'julia version 1.10.12', observed {observed}"
+    return "BLOCKED julia 1.10.12 is not installed"
+
+
 def observe() -> dict[str, object]:
     """Record the runtimes that are actually present. Absence is BLOCKED."""
     receipt: dict[str, object] = {
@@ -68,9 +76,19 @@ class RuntimeQualificationTest(OdspTest):
         julia = live["julia"]
         assert isinstance(julia, dict)
         if julia["status"] == "BLOCKED":
-            self.skipTest("BLOCKED julia 1.10.12 is not installed")
+            self.skipTest(julia_block_reason(julia))
         self.assertEqual(julia["observed_version"], "julia version 1.10.12")
         self.assertEqual(julia["observed_version"], stored["julia"]["observed_version"])
+
+    def test_a_wrong_julia_version_is_a_mismatch_not_absence(self) -> None:
+        reason = julia_block_reason(
+            {"status": "BLOCKED", "observed_version": "julia version 1.9.0", "pin": "1.10.12"}
+        )
+        self.assertIn("version mismatch", reason)
+        self.assertIn("julia version 1.9.0", reason)
+        self.assertNotIn("not installed", reason)
+        absent = julia_block_reason({"status": "BLOCKED", "error": "julia binary is absent"})
+        self.assertEqual(absent, "BLOCKED julia 1.10.12 is not installed")
 
     def test_hoomd_absence_is_an_explicit_block(self) -> None:
         live = observe()

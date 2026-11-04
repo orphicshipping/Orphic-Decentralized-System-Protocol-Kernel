@@ -54,7 +54,7 @@ Stdio is newline-delimited JSON-RPC: one JSON object per line, no embedded newli
 
 `review_request` returns a held receipt (`model_writable: false`). `review_status` reads it.
 
-Final refusal codes the model must not treat as retryable transport errors:
+Refusal codes. Every code in the first table is final: the model must not treat it as a retryable transport error. `store_busy` is the exception and is listed separately.
 
 | Code | When |
 |---|---|
@@ -71,16 +71,24 @@ Final refusal codes the model must not treat as retryable transport errors:
 | `person_subject_forbidden` | A person-identifying subject field, or a subject class outside place, asset, infrastructure, and imagery. |
 | `grid_forbidden` | The reprojection pipeline names a grid. Grids are not downloaded. |
 | `journal_unavailable` | The audit journal could not be written. The instrument is not started, or a result already computed is not retained. |
+| `outcome_unknown` | The instrument was dispatched and the outcome was not retained. Final. A busy store on the pre-retain audit takes this path. The attempt stays held and the same key does not run the instrument again. |
 | `attempt_limit` | The plan already has 8 distinct attempt keys. |
 | `internal_error` | An unexpected exception. It is audited as its type name. The model does not receive a traceback. |
 | `release_unsealed` | Attest or activate names a digest that is not a sealed release for that scope. |
+| `release_already_sealed` | The manifest digest is already sealed. The operator command exits 2 and writes no audit row. |
 | `release_grade` | A grade skips a step, or activation asks for a grade the digest does not hold. |
 | `release_evidence` | A member or a grade cites a digest that is not retained, or independent verification has no verification record from that principal. |
 | `release_verifier` | The sealing principal attests `independently_verified`. |
 
+Retryable refusal:
+
+| Code | When |
+|---|---|
+| `store_busy` | The SQLite primary code is `SQLITE_BUSY` (5) or `SQLITE_LOCKED` (6), including extended codes such as 261, 262, 517, 518, and 773. Not final. The caller may retry only when nothing has executed yet. The transaction is rolled back, so no partial write and no audit row of that write are kept. The refusal itself is not audited while the lock is still held, because the journal row cannot be written at that moment. This path does not retry the journal write after the lock clears, so the row is still absent once the lock is released. A classified busy error raised when the lock is not held is audited. A busy store after `run_submit` has already run the instrument is `outcome_unknown`, not `store_busy`. |
+
 ## Companion isolation
 
-Every `run_submit` writes an audit intent, claims the attempt, then runs a probe in a new user, mount, pid, and net namespace. The probe must be uid 0 inside that user namespace, pid 1, see only `lo`, fail to create a file under `/usr`, show `CapEff` and `CapBnd` clear, have `NoNewPrivs` set, and fail to see host canary paths. Canaries live under a mode `0700` directory in the evidence root and use random names. A second companion then runs the instrument. `unshare --kill-child` plus killing the process group is what a timeout uses, so the child does not stay behind. The companion `pivot_root`s into a minimal read-only root: the running `pythonX.Y` (from `sys.version_info`), its standard library, and the loader and libraries those need (`libc`, `libm`, `libz`, `libexpat`, `libcrypto`). Missing interpreter paths fail closed. It does not mount the rest of `/usr`, the evidence store, the home directory, or the repository. The job is a copy of the retained capture. Resource limits are 5 CPU seconds, 512 MiB address space, 16 MiB file size, and 16 processes. A second audit record is written before the result blob is published. If either audit write fails, the result is not retained.
+Every `run_submit` writes an audit intent, claims the attempt, then runs a probe in a new user, mount, pid, and net namespace. The probe must be uid 0 inside that user namespace, pid 1, see only `lo`, fail to create a file under `/usr`, show `CapEff` and `CapBnd` clear, have `NoNewPrivs` set, and fail to see host canary paths. Canaries live under a mode `0700` directory in the evidence root and use random names. A second companion then runs the instrument. `unshare --kill-child` plus killing the process group is what a timeout uses, so the child does not stay behind. The companion `pivot_root`s into a minimal read-only root: the running `pythonX.Y` (from `sys.version_info`), its standard library, and the loader and libraries those need (`libc`, `libm`, `libz`, `libexpat`, `libcrypto`). Missing interpreter paths fail closed. It does not mount the rest of `/usr`, the evidence store, the home directory, or the repository. The job is a copy of the retained capture. Resource limits are 5 CPU seconds, 512 MiB address space, 16 MiB file size, and 16 processes. A second audit record is written before the result blob is published. If that pre-retain audit finds the store busy, the result is not retained, the attempt stays held, and the model receives final `outcome_unknown`. The claim is not released. `store_busy` is returned only when the busy error happens before the instrument runs. If either audit write fails for another reason, the result is not retained.
 
 Helper and mount failures are `isolation_unavailable` even when the requested entrypoint is the instrument. Only an instrument result marked `origin: instrument` is a worker failure.
 
@@ -147,7 +155,8 @@ Scopes are `movement.logistics`, `market.risk`, and `land.legal`. The first fixt
 | J3 GaugeLink | Recorded journal and simulator. A live device is BLOCKED. |
 | J4 Cross-domain held projection | The example material substitution stays held. An authorized join between releases is a later change. |
 | J5 Operator panel | Read-only map, graph, and timeline. The page does not resolve reviews. |
-| Release seal, grade, and activation | `tests/test_release.py` seals the logistics fixture, records the observation envelope and unresolved uncertainty, grades the digest, and writes one activation pointer per scope. `authorizes_equipment` is false. Retrieval stamps, supersession, and joins are later changes. |
+| Release seal, grade, and activation | `tests/test_release.py` seals the logistics fixture with an observation envelope. `authorizes_equipment` is false. |
+| Release stamps and supersession | `tests/test_release_serve.py` stamps every read with the active digest. Supersede uses the provenance graph to notify holders of affected member digests. A pinned session becomes stale and is not upgraded. Recall clears the pointer. Joins are a later change. |
 
 ## Owner decisions and steps
 

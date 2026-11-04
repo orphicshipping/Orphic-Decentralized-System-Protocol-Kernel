@@ -34,6 +34,7 @@ from odsp.refusals import (
     NOT_FOUND,
     RECOVERY_HOLD,
     Refusal,
+    STORE_BUSY,
     STORE_UNSAFE,
 )
 from odsp.stages import prepare_stage
@@ -48,6 +49,19 @@ CLAIM_TTL_SECONDS = 2 * (PROBE_TIMEOUT_SECONDS + INSTRUMENT_TIMEOUT_SECONDS) + 1
 
 class JournalError(Exception):
     """The SQLite row and the JSONL line were not both durable."""
+
+
+def is_sqlite_busy(exc: BaseException) -> bool:
+    """True when the primary SQLite code is BUSY or LOCKED.
+
+    Extended codes keep that primary code in the low byte, so
+    SQLITE_BUSY_RECOVERY (261), SQLITE_BUSY_SNAPSHOT (517), and
+    SQLITE_BUSY_TIMEOUT (773) count as busy.
+    """
+    code = getattr(exc, "sqlite_errorcode", None)
+    if not isinstance(code, int):
+        return False
+    return (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
 def _now() -> str:
@@ -240,6 +254,35 @@ class Store:
                 minimum_grade TEXT NOT NULL,
                 activated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS release_closed (
+                digest TEXT PRIMARY KEY,
+                status TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS release_retrievals (
+                principal_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                retrieved_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS release_sessions (
+                session_id TEXT PRIMARY KEY,
+                principal_id TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                release_id TEXT NOT NULL,
+                grade TEXT NOT NULL,
+                activated_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                successor TEXT
+            );
+            CREATE TABLE IF NOT EXISTS release_notices (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                principal_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                successor TEXT,
+                kind TEXT NOT NULL,
+                recorded_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS audit (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts TEXT NOT NULL,
@@ -364,6 +407,7 @@ class Store:
         capture_type: str | None,
         bound_principal: str | None,
         retained_by: str,
+        audit_principal: str | None = None,
     ) -> dict[str, Any]:
         self._publish_blob(self.hex_digest(digest), body)
         retained_at = _now()
@@ -374,8 +418,27 @@ class Store:
             "retained_by": retained_by,
             "retained_at": retained_at,
         }
-        with self._lock:
-            row = self._db.execute("SELECT digest, retained_at, retained_by, kind FROM artifacts WHERE digest = ?", (digest,)).fetchone()
+
+        receipt_touched = False
+        prior_receipt: bytes | None = None
+
+        def restore_receipt() -> None:
+            if not receipt_touched:
+                return
+            path = self.receipt_path(digest)
+            if prior_receipt is None:
+                path.unlink(missing_ok=True)
+                self._sync_directory(path.parent)
+            else:
+                self._replace_receipt_bytes(path, prior_receipt)
+
+        def change() -> dict[str, Any]:
+            nonlocal receipt_touched, prior_receipt
+            row = self._db.execute(
+                "SELECT digest, retained_at, retained_by, kind FROM artifacts WHERE digest = ?",
+                (digest,),
+            ).fetchone()
+            stored = dict(receipt)
             if row is None:
                 self._db.execute(
                     """
@@ -384,26 +447,60 @@ class Store:
                     """,
                     (digest, kind, schema, capture_type, bound_principal, retained_by, retained_at, len(body)),
                 )
-                self._write_receipt(digest, receipt)
-                self._db.commit()
+                path = self.receipt_path(digest)
+                if path.is_symlink():
+                    raise Refusal(STORE_UNSAFE, "A stored receipt is a symlink.")
+                prior_receipt = path.read_bytes() if path.exists() else None
+                receipt_touched = True
+                self._write_receipt(digest, stored)
             else:
-                receipt["retained_at"] = row["retained_at"]
-                receipt["retained_by"] = row["retained_by"]
-                receipt["kind"] = row["kind"]
-        return {"digest": digest, "kind": kind, "receipt": receipt}
+                stored["retained_at"] = row["retained_at"]
+                stored["retained_by"] = row["retained_by"]
+                stored["kind"] = row["kind"]
+            return {"digest": digest, "kind": kind, "receipt": stored}
+
+        if audit_principal is None:
+            with self._lock:
+                self._db.execute("BEGIN IMMEDIATE")
+                try:
+                    result = change()
+                    self._db.commit()
+                except Exception:
+                    try:
+                        restore_receipt()
+                    finally:
+                        self._db.rollback()
+                    raise
+            return result
+        return self._commit_with_audit(
+            change,
+            principal_id=audit_principal,
+            kind="retain",
+            tool="operator.retain",
+            code=None,
+            subject_digest=digest,
+            detail_of=lambda _receipt: {"kind": kind, "phase": "before_retain"},
+            on_rollback=restore_receipt,
+        )
 
     def _write_receipt(self, digest: str, receipt: dict[str, Any]) -> None:
-        path = self.receipt_path(digest)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists():
-            return
-        data = canonical_bytes(receipt)
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o444)
+        # Called only for a newly inserted artifact under the writer lock. A
+        # receipt left by an interrupted old retain is not authoritative.
+        self._replace_receipt_bytes(self.receipt_path(digest), canonical_bytes(receipt))
+
+    def _replace_receipt_bytes(self, path: Path, data: bytes) -> None:
+        temporary = path.with_name(path.name + "." + secrets.token_hex(8) + ".partial")
         try:
-            _write_all(fd, data)
-            os.fsync(fd)
+            fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o444)
+            try:
+                _write_all(fd, data)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(temporary, path)
+            self._sync_directory(path.parent)
         finally:
-            os.close(fd)
+            temporary.unlink(missing_ok=True)
 
     def read_blob(self, digest: str) -> bytes:
         path = self.blob_path(digest)
@@ -755,6 +852,7 @@ class Store:
         code: str | None,
         subject_digest: str | None,
         detail_of: Any,
+        on_rollback: Any = None,
     ) -> Any:
         """Run a state change and its audit event in one transaction.
 
@@ -766,10 +864,14 @@ class Store:
             offset: int | None = None
             prior_anchor: bytes | None = None
             started_audit = False
+            journal_existed = False
             try:
+                journal_existed = self.jsonl_path.exists()
+                prior_anchor = self._anchor_bytes()
+                offset = self.jsonl_path.stat().st_size if journal_existed else 0
                 result = change()
                 started_audit = True
-                offset, prior_anchor = self._record_audit(
+                self._record_audit(
                     principal_id=principal_id,
                     kind=kind,
                     tool=tool,
@@ -780,10 +882,48 @@ class Store:
                 self._commit_audit()
                 return result
             except Exception as exc:
-                self._db.rollback()
-                if offset is not None:
-                    self._truncate_jsonl(offset)
-                    self._restore_anchor(prior_anchor)
+                try:
+                    try:
+                        if offset is not None:
+                            self._restore_journal(offset, prior_anchor, journal_existed)
+                    finally:
+                        if on_rollback is not None:
+                            on_rollback()
+                finally:
+                    self._db.rollback()
+                if is_sqlite_busy(exc):
+                    raise
+                if started_audit:
+                    raise JournalError("audit journal write failed") from exc
+                raise
+
+    def run_immediate(self, change: Any, audit_of: Any = None) -> Any:
+        """One transaction. An audit row is written only when audit_of returns one."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            offset: int | None = None
+            prior_anchor: bytes | None = None
+            started_audit = False
+            journal_existed = False
+            try:
+                journal_existed = self.jsonl_path.exists()
+                prior_anchor = self._anchor_bytes()
+                offset = self.jsonl_path.stat().st_size if journal_existed else 0
+                result = change()
+                audit = audit_of(result) if audit_of is not None else None
+                if audit is not None:
+                    started_audit = True
+                    self._record_audit(**audit)
+                self._commit_audit()
+                return result
+            except Exception as exc:
+                try:
+                    if offset is not None:
+                        self._restore_journal(offset, prior_anchor, journal_existed)
+                finally:
+                    self._db.rollback()
+                if is_sqlite_busy(exc):
+                    raise
                 if started_audit:
                     raise JournalError("audit journal write failed") from exc
                 raise
@@ -798,26 +938,37 @@ class Store:
         subject_digest: str | None,
         detail: dict[str, Any],
     ) -> None:
-        offset: int | None = None
-        prior_anchor: bytes | None = None
-        with self._lock:
-            try:
-                self._db.execute("BEGIN IMMEDIATE")
-                offset, prior_anchor = self._record_audit(
-                    principal_id=principal_id,
-                    kind=kind,
-                    tool=tool,
-                    code=code,
-                    subject_digest=subject_digest,
-                    detail=detail,
-                )
-                self._commit_audit()
-            except Exception as exc:
-                self._db.rollback()
-                if offset is not None:
-                    self._truncate_jsonl(offset)
-                    self._restore_anchor(prior_anchor)
-                raise JournalError("audit journal write failed") from exc
+        try:
+            self._commit_with_audit(
+                lambda: None, principal_id=principal_id, kind=kind, tool=tool,
+                code=code, subject_digest=subject_digest, detail_of=lambda _: detail,
+            )
+        except JournalError:
+            raise
+        except Exception as exc:
+            if is_sqlite_busy(exc):
+                raise Refusal(STORE_BUSY, "The store is busy. Retry the request.", final=False) from exc
+            raise JournalError("audit journal write failed") from exc
+
+    def _restore_journal(self, offset: int, prior_anchor: bytes | None, existed: bool) -> None:
+        """Compensate every append while still holding the database writer lock."""
+        try:
+            if existed:
+                self._truncate_jsonl(offset)
+            elif self.jsonl_path.exists():
+                self.jsonl_path.unlink()
+                self._sync_directory(self.jsonl_path.parent)
+        finally:
+            self._restore_anchor(prior_anchor)
+            self._sync_directory(self.anchor_path.parent)
+
+    @staticmethod
+    def _sync_directory(path: Path) -> None:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     def _record_audit(
         self,
@@ -1307,4 +1458,181 @@ class Store:
                 (scope,),
             ).fetchone()
         return None if row is None else dict(row)
+
+    def active_releases(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT scope, digest, minimum_grade, activated_at FROM release_activation ORDER BY scope"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def clear_activation(self, scope: str, *, commit: bool = True) -> None:
+        def write() -> None:
+            self._db.execute("DELETE FROM release_activation WHERE scope = ?", (scope,))
+
+        if not commit:
+            write()
+            return
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                write()
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+
+    def release_closed(self, digest: str) -> str | None:
+        with self._lock:
+            row = self._db.execute("SELECT status FROM release_closed WHERE digest = ?", (digest,)).fetchone()
+        return None if row is None else str(row["status"])
+
+    def mark_release_closed(self, digest: str, status: str, *, commit: bool = True) -> None:
+        def write() -> None:
+            self._db.execute(
+                "INSERT INTO release_closed (digest, status) VALUES (?, ?) ON CONFLICT(digest) DO UPDATE SET status = excluded.status",
+                (digest, status),
+            )
+
+        if not commit:
+            write()
+            return
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                write()
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+
+    def stale_session_for_principal(self, principal_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM release_sessions WHERE principal_id = ? AND status = 'stale' ORDER BY rowid LIMIT 1",
+                (principal_id,),
+            ).fetchone()
+        return None if row is None else dict(row)
+
+    def record_release_retrieval(self, *, principal_id: str, session_id: str, digest: str, commit: bool = True) -> None:
+        def write() -> None:
+            self._db.execute(
+                "INSERT INTO release_retrievals (principal_id, session_id, digest, retrieved_at) VALUES (?, ?, ?, ?)",
+                (principal_id, session_id, digest, _now()),
+            )
+
+        if not commit:
+            write()
+            return
+        with self._lock:
+            write()
+            self._db.commit()
+
+    def release_session(self, session_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM release_sessions WHERE session_id = ?", (session_id,)).fetchone()
+        return None if row is None else dict(row)
+
+    def pin_release_session(
+        self,
+        *,
+        session_id: str,
+        principal_id: str,
+        digest: str,
+        release_id: str,
+        grade: str,
+        activated_at: str,
+        status: str = "active",
+        successor: str | None = None,
+        commit: bool = True,
+    ) -> None:
+        def write() -> None:
+            self._db.execute(
+                """
+                INSERT INTO release_sessions
+                    (session_id, principal_id, digest, release_id, grade, activated_at, status, successor)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (session_id, principal_id, digest, release_id, grade, activated_at, status, successor),
+            )
+
+        if not commit:
+            write()
+            return
+        with self._lock:
+            write()
+            self._db.commit()
+
+    def mark_release_sessions_stale(self, digest: str, successor: str | None, *, commit: bool = True) -> None:
+        def write() -> None:
+            self._db.execute(
+                "UPDATE release_sessions SET status = 'stale', successor = ? WHERE digest = ? AND status = 'active'",
+                (successor, digest),
+            )
+
+        if not commit:
+            write()
+            return
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                write()
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+
+    def retrieval_holders(self, digests: set[str]) -> list[dict[str, str]]:
+        if not digests:
+            return []
+        marks = ",".join("?" for _ in digests)
+        with self._lock:
+            rows = self._db.execute(
+                f"""
+                SELECT DISTINCT principal_id, session_id, digest
+                FROM release_retrievals WHERE digest IN ({marks})
+                ORDER BY principal_id, session_id, digest
+                """,
+                tuple(sorted(digests)),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def put_release_notice(
+        self,
+        *,
+        principal_id: str,
+        session_id: str,
+        digest: str,
+        successor: str | None,
+        kind: str,
+        commit: bool = True,
+    ) -> None:
+        def write() -> None:
+            self._db.execute(
+                """
+                INSERT INTO release_notices
+                    (principal_id, session_id, digest, successor, kind, recorded_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (principal_id, session_id, digest, successor, kind, _now()),
+            )
+
+        if not commit:
+            write()
+            return
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                write()
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+
+    def release_notices(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT principal_id, session_id, digest, successor, kind FROM release_notices ORDER BY seq"
+            ).fetchall()
+        return [dict(row) for row in rows]
 
