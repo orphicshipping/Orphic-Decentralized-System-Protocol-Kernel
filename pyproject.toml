@@ -16,7 +16,7 @@ odsp-operator = "odsp.operator:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-odsp = ["pins.json", "families.json"]
+odsp = ["pins.json", "families.json", "capability_ledger.json"]
 
 [build-system]
 requires = ["setuptools>=68"]
