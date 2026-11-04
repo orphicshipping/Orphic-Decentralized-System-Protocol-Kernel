@@ -9,11 +9,12 @@ does not collect person-oriented records.
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timezone
 from typing import Any
 
 from odsp.canonical import canonical_bytes, sha256_digest
-from odsp.records import validate_gnss_rtk
+from odsp.records import CaptureRejected, validate_gnss_rtk
 from odsp.refusals import DOMAIN_FORBIDDEN, INVALID_ARGUMENT, Refusal
 
 _METHODS = frozenset({"offline_file", "recorded_journal"})
@@ -63,19 +64,135 @@ def drift_hold(registration: dict[str, Any], *, baseline: float, observed: float
     return {"source": registration["identity"], "status": "within_bound", "authorizes_admission": False}
 
 
-def ingest_gnss_file(raw: bytes, registration: dict[str, Any]) -> dict[str, Any]:
-    payload = json.loads(raw.decode("utf-8"))
-    check_schema(registration, payload)
-    checked = validate_gnss_rtk(payload)
+def _refused(code: str, message: str) -> dict[str, Any]:
+    return {
+        "status": "refused",
+        "code": code,
+        "message": message,
+        "authorizes_admission": False,
+        "admitted": False,
+    }
+
+
+def _reject_non_finite(token: str) -> None:
+    raise ValueError(token)
+
+
+def parse_intake(raw: bytes) -> dict[str, Any]:
+    """Parse payload bytes and reject NaN, Infinity, and non-objects.
+
+    The returned object is safe to hash with canonical_bytes. Malformed
+    input is a refusal envelope, not a parser exception.
+    """
+    try:
+        value = json.loads(raw.decode("utf-8"), parse_constant=_reject_non_finite)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return _refused(INVALID_ARGUMENT, "Intake payload is not JSON without non-finite numbers.")
+    if not isinstance(value, dict):
+        return _refused(INVALID_ARGUMENT, "Intake payload is not an object.")
+    try:
+        canonical_bytes(value)
+    except (TypeError, ValueError):
+        return _refused(INVALID_ARGUMENT, "Intake payload is not canonical JSON.")
+    return value
+
+
+def _hold_freshness(registration: dict[str, Any], observed_at: str, *, now: str) -> dict[str, Any] | None:
+    try:
+        fresh = check_freshness(registration, observed_at, now=now)
+    except (Refusal, ValueError):
+        return _refused(INVALID_ARGUMENT, "Freshness timestamps need timezones.")
+    if not fresh["fresh"]:
+        return {
+            "status": "refused",
+            "code": "freshness_hold",
+            "authorizes_admission": False,
+            "admitted": False,
+            "age_seconds": fresh["age_seconds"],
+            "max_age_seconds": fresh["max_age_seconds"],
+        }
+    return None
+
+
+def _hold_drift(
+    registration: dict[str, Any],
+    *,
+    baseline: float | None,
+    observed: float | None,
+    drift_limit: float | None,
+) -> dict[str, Any] | None:
+    if baseline is None and observed is None and drift_limit is None:
+        return None
+    if baseline is None or observed is None or drift_limit is None:
+        return _refused(INVALID_ARGUMENT, "Drift hold needs baseline, observed, and limit together.")
+    if not all(math.isfinite(item) for item in (baseline, observed, drift_limit)):
+        return _refused(INVALID_ARGUMENT, "Drift hold rejects non-finite values.")
+    held = drift_hold(registration, baseline=baseline, observed=observed, limit=drift_limit)
+    if held["status"] == "quarantine":
+        held["admitted"] = False
+        return held
+    return None
+
+
+def ingest_gnss_file(
+    raw: bytes,
+    registration: dict[str, Any],
+    *,
+    now: str,
+    baseline: float | None = None,
+    observed: float | None = None,
+    drift_limit: float | None = None,
+) -> dict[str, Any]:
+    payload = parse_intake(raw)
+    if payload.get("status") == "refused":
+        return payload
+    try:
+        check_schema(registration, payload)
+        checked = validate_gnss_rtk(payload)
+    except CaptureRejected as exc:
+        return _refused(INVALID_ARGUMENT, str(exc))
     if checked.get("subject_class") == "person":
         raise Refusal(DOMAIN_FORBIDDEN, "Person-oriented collection is out of scope.")
-    return {"receipt": sha256_digest(canonical_bytes(checked)), "capture_type": "geo.gnss_rtk", "admitted": False}
+    stale = _hold_freshness(registration, str(checked["epoch"]), now=now)
+    if stale is not None:
+        return stale
+    drifted = _hold_drift(registration, baseline=baseline, observed=observed, drift_limit=drift_limit)
+    if drifted is not None:
+        return drifted
+    encoded = canonical_bytes(checked)
+    return {"receipt": sha256_digest(encoded), "capture_type": "geo.gnss_rtk", "admitted": False}
 
 
-def ingest_raster_scene(raw: bytes, registration: dict[str, Any]) -> dict[str, Any]:
-    payload = json.loads(raw.decode("utf-8"))
+def ingest_raster_scene(
+    raw: bytes,
+    registration: dict[str, Any],
+    *,
+    now: str,
+    baseline: float | None = None,
+    observed: float | None = None,
+    drift_limit: float | None = None,
+) -> dict[str, Any]:
+    payload = parse_intake(raw)
+    if payload.get("status") == "refused":
+        return payload
     check_schema(registration, payload)
     entity = payload.get("spatial", {}).get("entity", {})
-    if entity.get("kind") not in {"organization", "site", "shipment"}:
+    if not isinstance(entity, dict) or entity.get("kind") not in {"organization", "site", "shipment"}:
         raise Refusal(DOMAIN_FORBIDDEN, "Raster intake accepts industrial entities only.")
-    return {"receipt": sha256_digest(raw), "capture_type": "geo.raster_scene", "admitted": False, "executed_worker": False}
+    window = payload.get("spatial", {}).get("time_window", {})
+    observed_at = window.get("end") if isinstance(window, dict) else None
+    if not isinstance(observed_at, str):
+        return _refused(INVALID_ARGUMENT, "Raster intake needs spatial.time_window.end.")
+    stale = _hold_freshness(registration, observed_at, now=now)
+    if stale is not None:
+        return stale
+    drifted = _hold_drift(registration, baseline=baseline, observed=observed, drift_limit=drift_limit)
+    if drifted is not None:
+        return drifted
+    encoded = canonical_bytes(payload)
+    return {
+        "receipt": sha256_digest(encoded),
+        "capture_type": "geo.raster_scene",
+        "admitted": False,
+        "executed_worker": False,
+    }
