@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import sqlite3
 from contextlib import redirect_stderr, redirect_stdout
 
 import odsp.facade as facade_mod
@@ -1183,6 +1184,7 @@ class ReleaseServeTest(OdspTest):
                 seal(world.store, body, actor="operator.release")
         finally:
             world.store._commit_with_audit = real  # type: ignore[method-assign]
+        self.assertEqual(raced.exception.code, RELEASE_EVIDENCE)
         self.assertEqual(raced.exception.message, "That release is already sealed.")
         self.assertEqual(
             len([event for event in world.store.audit_events() if event["tool"] == "operator.release_seal"]),
@@ -1200,6 +1202,22 @@ class ReleaseServeTest(OdspTest):
             ["operator.release_seal", "operator.release_attest"],
             instruments=["logistics.operational_records@1.0.0"],
         )
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = main(
+                [
+                    "release-seal",
+                    "--policy",
+                    str(policy),
+                    "--evidence-root",
+                    str(world.store.root),
+                    "--body",
+                    str(path),
+                ]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("already sealed", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
         real_get = Store.get_release
 
         def hide_first(self, digest: str):
@@ -1325,3 +1343,108 @@ class ReleaseServeTest(OdspTest):
             len([event for event in world.store.audit_events() if event["tool"] == "operator.release_attest"]),
             before,
         )
+
+    def test_a_read_with_no_session_is_served_from_the_release_that_wins_the_race(self) -> None:
+        world, member, sealed, *_rest = self._activate()
+        other = Store(world.store.root)
+        moved = self._successor(world, member, sealed)
+        real = world.store.run_immediate
+
+        def supersede_first(change, audit_of=None):
+            supersede(other, scope="movement.logistics", digest=moved["digest"], actor="operator.release")
+            return real(change, audit_of)
+
+        world.store.run_immediate = supersede_first  # type: ignore[method-assign]
+        try:
+            served = world.facade.call("capabilities_list", {"release_scope": "movement.logistics"})
+        finally:
+            world.store.run_immediate = real  # type: ignore[method-assign]
+        self.assertEqual(served["digest"], moved["digest"])
+        self.assertIsNone(world.store.stale_session_for_principal(world.facade.policy.principal_id))
+
+        def recall_first(change, audit_of=None):
+            recall(other, scope="movement.logistics", actor="operator.release")
+            return real(change, audit_of)
+
+        world.store.run_immediate = recall_first  # type: ignore[method-assign]
+        try:
+            quiet = world.facade.call("capabilities_list", {"release_scope": "movement.logistics"})
+        finally:
+            world.store.run_immediate = real  # type: ignore[method-assign]
+            other.close()
+        self.assertNotIn("digest", quiet)
+
+    def test_a_recall_during_the_stamp_is_labeled_recall(self) -> None:
+        world, member, sealed, *_rest = self._activate()
+        other = Store(world.store.root)
+        real = world.store.run_immediate
+
+        def recall_first(change, audit_of=None):
+            recall(other, scope="movement.logistics", actor="operator.release")
+            return real(change, audit_of)
+
+        world.store.run_immediate = recall_first  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Refusal) as raced:
+                world.facade.call(
+                    "capabilities_list",
+                    {"session": "reader-recall", "release_scope": "movement.logistics"},
+                )
+        finally:
+            world.store.run_immediate = real  # type: ignore[method-assign]
+            other.close()
+        self.assertEqual(raced.exception.code, RELEASE_STALE)
+        self.assertIsNone(raced.exception.envelope["successor"])
+        pinned = world.store.release_session("reader-recall")
+        assert pinned is not None
+        self.assertEqual(pinned["status"], "stale")
+        notices = [row for row in world.store.release_notices() if row["session_id"] == "reader-recall"]
+        self.assertTrue(notices)
+        self.assertEqual(notices[-1]["kind"], "recall")
+        self.assertTrue(
+            any(
+                event["tool"] == "operator.release_notify" and event["detail"].get("phase") == "recall"
+                for event in world.store.audit_events()
+            )
+        )
+
+    def test_attest_rechecks_a_release_closed_by_another_connection(self) -> None:
+        world, member, sealed, *_rest = self._activate()
+        other = Store(world.store.root)
+        moved = self._successor(world, member, sealed)
+        real = world.store._commit_with_audit
+
+        def close_first(*args, **kwargs):
+            supersede(other, scope="movement.logistics", digest=moved["digest"], actor="operator.release")
+            return real(*args, **kwargs)
+
+        world.store._commit_with_audit = close_first  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Refusal) as raced:
+                attest(
+                    world.store,
+                    digest=sealed["digest"],
+                    grade="attested",
+                    evidence_digest=member,
+                    actor="operator.release",
+                )
+        finally:
+            world.store._commit_with_audit = real  # type: ignore[method-assign]
+            other.close()
+        self.assertEqual(raced.exception.code, RELEASE_ACTIVE)
+        self.assertEqual(raced.exception.message, "A recalled or superseded release cannot be attested.")
+        self.assertEqual(release_mod.current_grade(world.store, sealed["digest"]), "sealed")
+        self.assertFalse(any(event["tool"] == "operator.release_attest" for event in world.store.audit_events()))
+
+    def test_a_locked_store_is_a_retryable_refusal(self) -> None:
+        world = self.world(grants=["capabilities.list"])
+
+        def locked(*_args, **_kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        world.store.active_releases = locked  # type: ignore[method-assign]
+        with self.assertRaises(Refusal) as busy:
+            world.facade.call("capabilities_list", {})
+        self.assertEqual(busy.exception.code, "store_busy")
+        self.assertFalse(busy.exception.final)
+        self.assertFalse(busy.exception.as_dict()["final"])

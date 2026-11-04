@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import time
 from typing import Any
 
@@ -28,6 +29,7 @@ from odsp.refusals import (
     ISOLATION_UNAVAILABLE,
     JOURNAL_UNAVAILABLE,
     MISSING_GRANT,
+    STORE_BUSY,
     STORE_UNSAFE,
     NOT_A_CAPTURE,
     NOT_A_RESULT,
@@ -85,6 +87,17 @@ class Facade:
             )
             raise
         except Exception as exc:
+            if isinstance(exc, sqlite3.OperationalError) and (
+                "locked" in str(exc).lower() or "busy" in str(exc).lower()
+            ):
+                self._audit_quietly(
+                    kind="refusal",
+                    tool=tool,
+                    code=STORE_BUSY,
+                    subject_digest=_subject(arguments),
+                    detail={"message": "The store is busy."},
+                )
+                raise Refusal(STORE_BUSY, "The store is busy. Retry the request.", final=False) from exc
             self._audit_quietly(
                 kind="refusal",
                 tool=tool,
@@ -164,7 +177,7 @@ class Facade:
             return result
         grade = current_grade(self.store, pointer["digest"])
         session = arguments.get("session") or ""
-        record_served_release(
+        served = record_served_release(
             self.store,
             principal_id=self.policy.principal_id,
             session_id=session,
@@ -175,11 +188,13 @@ class Facade:
             activated_at=str(pointer["activated_at"]),
             members=[str(member["digest"]) for member in record["manifest"]["members"]],
         )
+        if served is None:
+            return result
         stamped = dict(result)
-        stamped["release_id"] = record["manifest"]["release_id"]
-        stamped["digest"] = pointer["digest"]
-        stamped["grade"] = grade
-        stamped["activated_at"] = pointer["activated_at"]
+        stamped["release_id"] = served["release_id"]
+        stamped["digest"] = served["digest"]
+        stamped["grade"] = served["grade"]
+        stamped["activated_at"] = served["activated_at"]
         return stamped
 
     def _tool_capabilities_list(self, arguments: dict[str, Any]) -> dict[str, Any]:

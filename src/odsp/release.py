@@ -174,31 +174,32 @@ def seal(store: Store, body: dict[str, Any], *, actor: str) -> dict[str, Any]:
     except ValueError as exc:
         raise Refusal(INVALID_ARGUMENT, "A release manifest must be finite JSON.") from exc
     existing = store.get_release(digest)
-    if existing is None:
+    if existing is not None:
+        raise Refusal(RELEASE_EVIDENCE, "That release is already sealed.")
 
-        def change() -> dict[str, Any]:
-            try:
-                store.put_release(digest=digest, scope=manifest["scope"], manifest=manifest, sealed_by=actor, commit=False)
-                store.put_release_grade(digest=digest, grade="sealed", principal_id=actor, evidence_digest=None, commit=False)
-            except sqlite3.IntegrityError as exc:
-                raise Refusal(RELEASE_EVIDENCE, "That release is already sealed.") from exc
-            return {
-                "digest": digest,
-                "release_id": manifest["release_id"],
-                "grade": "sealed",
-                "scope": manifest["scope"],
-                "authorizes_equipment": False,
-            }
+    def change() -> dict[str, Any]:
+        try:
+            store.put_release(digest=digest, scope=manifest["scope"], manifest=manifest, sealed_by=actor, commit=False)
+            store.put_release_grade(digest=digest, grade="sealed", principal_id=actor, evidence_digest=None, commit=False)
+        except sqlite3.IntegrityError as exc:
+            raise Refusal(RELEASE_EVIDENCE, "That release is already sealed.") from exc
+        return {
+            "digest": digest,
+            "release_id": manifest["release_id"],
+            "grade": "sealed",
+            "scope": manifest["scope"],
+            "authorizes_equipment": False,
+        }
 
-        store._commit_with_audit(
-            change,
-            principal_id=actor,
-            kind="release",
-            tool="operator.release_seal",
-            code=None,
-            subject_digest=digest,
-            detail_of=lambda _receipt: {"phase": "seal", "scope": manifest["scope"], "release_id": manifest["release_id"]},
-        )
+    store._commit_with_audit(
+        change,
+        principal_id=actor,
+        kind="release",
+        tool="operator.release_seal",
+        code=None,
+        subject_digest=digest,
+        detail_of=lambda _receipt: {"phase": "seal", "scope": manifest["scope"], "release_id": manifest["release_id"]},
+    )
     held = current_grade(store, digest) or "sealed"
     return {
         "digest": digest,
@@ -538,9 +539,10 @@ def record_served_release(
 ) -> None:
     """Retrievals and the session pin commit with a fresh read of the pointer.
 
-    D25: a session pinned to a release that has since been superseded is stale.
-    The read is refused and the next read stays refused until an operator clears it.
-    A read with no session id is not pinned.
+    D25: a session pinned to a release that has since been superseded or recalled
+    is stale. The read is refused and the next read stays refused until an
+    operator clears it. A read with no session id is not pinned. If the pointer
+    moved, that read is served from the release that is active now.
     """
 
     def change() -> dict[str, Any]:
@@ -548,13 +550,45 @@ def record_served_release(
         closed = store.release_closed(served_digest)
         successor = None if again is None else str(again["digest"])
         moved = again is None or successor != served_digest or closed is not None
-        store.record_release_retrieval(
-            principal_id=principal_id, session_id=session_id, digest=served_digest, commit=False
-        )
-        for member in members:
+        kind = "recall" if again is None or closed == "recalled" else "supersede"
+        if moved and not session_id and again is not None:
+            fresh = store.get_release(str(again["digest"]))
+            fresh_grade = current_grade(store, str(again["digest"])) or "sealed"
+            fresh_members = [str(member["digest"]) for member in fresh["manifest"]["members"]] if fresh else []
             store.record_release_retrieval(
-                principal_id=principal_id, session_id=session_id, digest=member, commit=False
+                principal_id=principal_id, session_id=session_id, digest=str(again["digest"]), commit=False
             )
+            for member in fresh_members:
+                store.record_release_retrieval(
+                    principal_id=principal_id, session_id=session_id, digest=member, commit=False
+                )
+            return {
+                "moved": True,
+                "pinned": False,
+                "kind": kind,
+                "successor": str(again["digest"]),
+                "release_id": None if fresh is None else str(fresh["manifest"]["release_id"]),
+                "grade": fresh_grade,
+                "activated_at": str(again["activated_at"]),
+            }
+        if moved and not session_id:
+            return {
+                "moved": True,
+                "pinned": False,
+                "kind": kind,
+                "successor": None,
+                "release_id": None,
+                "grade": grade,
+                "activated_at": activated_at,
+            }
+        if not moved:
+            store.record_release_retrieval(
+                principal_id=principal_id, session_id=session_id, digest=served_digest, commit=False
+            )
+            for member in members:
+                store.record_release_retrieval(
+                    principal_id=principal_id, session_id=session_id, digest=member, commit=False
+                )
         if session_id and store.release_session(session_id) is None:
             store.pin_release_session(
                 session_id=session_id,
@@ -573,13 +607,21 @@ def record_served_release(
                     session_id=session_id,
                     digest=served_digest,
                     successor=successor,
-                    kind="supersede",
+                    kind=kind,
                     commit=False,
                 )
-        return {"moved": moved, "successor": successor if moved else None}
+        return {
+            "moved": moved,
+            "pinned": bool(session_id) and moved,
+            "kind": kind,
+            "successor": successor if moved else None,
+            "release_id": release_id,
+            "grade": grade,
+            "activated_at": activated_at,
+        }
 
     def audit_of(result: dict[str, Any]) -> dict[str, Any] | None:
-        if not result["moved"] or not session_id:
+        if not result["pinned"]:
             return None
         return {
             "principal_id": principal_id,
@@ -588,7 +630,7 @@ def record_served_release(
             "code": None,
             "subject_digest": served_digest,
             "detail": {
-                "phase": "supersede",
+                "phase": result["kind"],
                 "holder": principal_id,
                 "session": session_id,
                 "successor": result["successor"],
@@ -596,7 +638,7 @@ def record_served_release(
         }
 
     result = store.run_immediate(change, audit_of)
-    if result["moved"]:
+    if result["pinned"]:
         raise Refusal(
             RELEASE_STALE,
             "This session is pinned to a superseded release.",
@@ -608,6 +650,14 @@ def record_served_release(
                 "successor": result["successor"],
             },
         )
+    if result["moved"] and result["release_id"] is None:
+        return None
+    return {
+        "release_id": result["release_id"],
+        "digest": result["successor"] if result["moved"] else served_digest,
+        "grade": result["grade"],
+        "activated_at": result["activated_at"],
+    }
 
 
 def refuse_if_stale(store: Store, session_id: str | None, principal_id: str | None = None) -> None:
