@@ -129,6 +129,11 @@ def main(argv: list[str] | None = None) -> int:
     release_join.add_argument("--right", required=True)
     release_join.add_argument("--evidence", action="append", required=True)
 
+    release_clear = sub.add_parser("release-session-clear")
+    release_clear.add_argument("--policy", required=True)
+    release_clear.add_argument("--evidence-root", required=True)
+    release_clear.add_argument("--principal", required=True)
+
     args = parser.parse_args(argv)
     if args.command == "transport-status":
         json.dump(stream_transport_status(), sys.stdout)
@@ -300,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write("\n")
             return 0
         if args.command == "release-recall":
-            if not policy.has("operator.release_supersede"):
+            if not policy.has("operator.release_recall"):
                 raise Refusal(MISSING_GRANT, "The authenticated principal cannot recall a release.")
             from odsp.release import recall
 
@@ -320,6 +325,15 @@ def main(argv: list[str] | None = None) -> int:
                 evidence=list(args.evidence),
                 actor=policy.principal_id,
             )
+            json.dump(receipt, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "release-session-clear":
+            if not policy.has("operator.release_session_clear"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot clear a stale release pin.")
+            from odsp.release import clear_stale_principal
+
+            receipt = clear_stale_principal(store, args.principal, actor=policy.principal_id)
             json.dump(receipt, sys.stdout)
             sys.stdout.write("\n")
             return 0

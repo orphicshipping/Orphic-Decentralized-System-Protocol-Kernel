@@ -22,6 +22,7 @@ from odsp.refusals import (
     RELEASE_EVIDENCE,
     RELEASE_GRADE,
     RELEASE_STALE,
+    RELEASE_UNBOUND,
     RELEASE_UNSEALED,
     RELEASE_VERIFIER,
     Refusal,
@@ -248,6 +249,13 @@ def attest(store: Store, *, digest: str, grade: str, evidence_digest: str | None
     )
 
 
+class _ActivationHeld(Exception):
+    """The active release is unchanged. Do not write a second activation."""
+
+    def __init__(self, receipt: dict[str, Any]) -> None:
+        self.receipt = receipt
+
+
 def activate(store: Store, *, scope: str, digest: str, minimum_grade: str, actor: str) -> dict[str, Any]:
     if scope not in SCOPES:
         raise Refusal(INVALID_ARGUMENT, "Release scope is not a known domain.")
@@ -258,6 +266,8 @@ def activate(store: Store, *, scope: str, digest: str, minimum_grade: str, actor
     if held is None or grade_rank(held) < grade_rank(minimum_grade):
         raise Refusal(RELEASE_GRADE, "Activation requires the release to meet the minimum grade.")
     current = store.active_release(scope)
+    if current is not None and current["digest"] == digest:
+        return _same_activation(current, record, held, minimum_grade)
     if current is not None and current["digest"] != digest:
         raise Refusal(RELEASE_ACTIVE, "An active release is replaced only by supersede.")
     if store.release_closed(digest) in {"recalled", "superseded"}:
@@ -265,6 +275,9 @@ def activate(store: Store, *, scope: str, digest: str, minimum_grade: str, actor
 
     def change() -> dict[str, Any]:
         again = store.active_release(scope)
+        if again is not None and again["digest"] == digest:
+            held_now = current_grade(store, digest) or held
+            raise _ActivationHeld(_same_activation(again, record, held_now, minimum_grade))
         if again is not None and again["digest"] != digest:
             raise Refusal(RELEASE_ACTIVE, "An active release is replaced only by supersede.")
         if store.release_closed(digest) in {"recalled", "superseded"}:
@@ -282,15 +295,38 @@ def activate(store: Store, *, scope: str, digest: str, minimum_grade: str, actor
             "minimum_grade": minimum_grade,
         }
 
-    return store._commit_with_audit(
-        change,
-        principal_id=actor,
-        kind="release",
-        tool="operator.release_activate",
-        code=None,
-        subject_digest=digest,
-        detail_of=lambda _receipt: {"phase": "activate", "scope": scope, "minimum_grade": minimum_grade},
-    )
+    try:
+        return store._commit_with_audit(
+            change,
+            principal_id=actor,
+            kind="release",
+            tool="operator.release_activate",
+            code=None,
+            subject_digest=digest,
+            detail_of=lambda _receipt: {"phase": "activate", "scope": scope, "minimum_grade": minimum_grade},
+        )
+    except _ActivationHeld as unchanged:
+        return unchanged.receipt
+
+
+def _same_activation(
+    current: dict[str, Any],
+    record: dict[str, Any],
+    held: str,
+    minimum_grade: str,
+) -> dict[str, Any]:
+    if grade_rank(minimum_grade) < grade_rank(str(current["minimum_grade"])):
+        raise Refusal(RELEASE_GRADE, "Activation cannot lower the minimum grade.")
+    if minimum_grade != current["minimum_grade"]:
+        raise Refusal(RELEASE_ACTIVE, "The active release is not re-activated.")
+    return {
+        "scope": current["scope"],
+        "digest": current["digest"],
+        "release_id": record["manifest"]["release_id"],
+        "grade": held,
+        "activated_at": current["activated_at"],
+        "minimum_grade": current["minimum_grade"],
+    }
 
 
 def _stage(store: Store, identity: str) -> dict[str, Any] | None:
@@ -558,8 +594,37 @@ def stale_envelope(row: dict[str, Any]) -> dict[str, object]:
 
 
 def refuse_if_stale(store: Store, session_id: str | None, principal_id: str | None = None) -> None:
-    row = store.release_session(session_id) if session_id else None
-    if row is None and principal_id:
-        row = store.stale_session_for_principal(principal_id)
-    if row is not None and row["status"] == "stale":
-        raise Refusal(RELEASE_STALE, "This session is pinned to a superseded release.", envelope=stale_envelope(row))
+    if session_id:
+        row = store.release_session(session_id)
+        if row is not None and principal_id and row["principal_id"] != principal_id:
+            raise Refusal(RELEASE_UNBOUND, "This session is not bound to the authenticated principal.")
+        if row is not None and row["status"] == "stale":
+            raise Refusal(RELEASE_STALE, "This session is pinned to a superseded release.", envelope=stale_envelope(row))
+    if principal_id:
+        own = store.stale_session_for_principal(principal_id)
+        if own is not None:
+            raise Refusal(RELEASE_STALE, "This principal is pinned to a superseded release.", envelope=stale_envelope(own))
+
+
+def clear_stale_principal(store: Store, principal_id: str, *, actor: str) -> dict[str, Any]:
+    """Operator path. A stale principal is not upgraded by a later read."""
+
+    def change() -> dict[str, Any]:
+        cursor = store._db.execute(
+            "DELETE FROM release_sessions WHERE principal_id = ? AND status = 'stale'",
+            (principal_id,),
+        )
+        cleared = int(cursor.rowcount)
+        if cleared == 0:
+            raise Refusal(RELEASE_STALE, "That principal has no stale release session.")
+        return {"principal_id": principal_id, "cleared": cleared}
+
+    return store._commit_with_audit(
+        change,
+        principal_id=actor,
+        kind="release",
+        tool="operator.release_session_clear",
+        code=None,
+        subject_digest=None,
+        detail_of=lambda receipt: {"phase": "session_clear", "principal_id": receipt["principal_id"]},
+    )

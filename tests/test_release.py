@@ -22,6 +22,7 @@ from odsp.refusals import (
     Refusal,
 )
 from odsp.release import activate, attest, current_grade, manifest_from_body, seal
+from odsp.store import JournalError
 from odsp.surface import TOOLS
 from tests.support import OdspTest, write_policy
 
@@ -498,3 +499,117 @@ class ReleaseManifestTest(OdspTest):
                 evidence_digest=None,
             )
         self.assertEqual(len(world.store.release_grade_rows(sealed["digest"])), 1)
+
+    def test_verification_stage_must_be_that_actor_and_kind(self) -> None:
+        member, world = self._member()
+        sealed = seal(world.store, _body(member), actor="operator.release")
+        attest(world.store, digest=sealed["digest"], grade="attested", evidence_digest=member, actor="operator.release")
+        verifier = load_policy(
+            write_policy(
+                world.root,
+                "operator.verify",
+                ["operator.release_attest", "stage.verification", "stage.result"],
+                instruments=["logistics.operational_records@1.0.0"],
+            )
+        )
+        other = load_policy(
+            write_policy(
+                world.root,
+                "operator.other",
+                ["stage.verification"],
+                instruments=["logistics.operational_records@1.0.0"],
+            )
+        )
+        foreign = world.store.retain_stage(
+            "verification",
+            "caravan-fixture",
+            {
+                "schema": "odsp.stage_body.v1",
+                "record_type": "verification",
+                "release_digest": sealed["digest"],
+            },
+            actor=other.principal_id,
+            grants=other.grants,
+        )["identity"]
+        with self.assertRaises(Refusal) as wrong_actor:
+            attest(
+                world.store,
+                digest=sealed["digest"],
+                grade="independently_verified",
+                evidence_digest=foreign,
+                actor=verifier.principal_id,
+            )
+        self.assertEqual(
+            wrong_actor.exception.message,
+            "Independent verification needs that principal's verification record.",
+        )
+        result_stage = world.store.retain_stage(
+            "result",
+            "caravan-fixture",
+            {"schema": "odsp.stage_body.v1", "record_type": "result", "release_digest": sealed["digest"]},
+            actor=verifier.principal_id,
+            grants=verifier.grants,
+        )["identity"]
+        with self.assertRaises(Refusal) as wrong_kind:
+            attest(
+                world.store,
+                digest=sealed["digest"],
+                grade="independently_verified",
+                evidence_digest=result_stage,
+                actor=verifier.principal_id,
+            )
+        self.assertEqual(
+            wrong_kind.exception.message,
+            "Independent verification needs that principal's verification record.",
+        )
+        self.assertEqual(current_grade(world.store, sealed["digest"]), "attested")
+
+    def test_seal_attest_and_activate_roll_back_with_the_journal(self) -> None:
+        member, world = self._member()
+        body = _body(member)
+
+        def fail(_event: dict) -> int:
+            raise OSError("disk full")
+
+        original = world.store._append_jsonl
+        world.store._append_jsonl = fail  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(JournalError):
+                seal(world.store, body, actor="operator.release")
+        finally:
+            world.store._append_jsonl = original  # type: ignore[method-assign]
+        self.assertEqual(int(world.store._db.execute("SELECT COUNT(*) FROM releases").fetchone()[0]), 0)
+        self.assertFalse(any(event["tool"] == "operator.release_seal" for event in world.store.audit_events()))
+
+        sealed = seal(world.store, body, actor="operator.release")
+        world.store._db.execute(
+            "CREATE TRIGGER deny_grade BEFORE INSERT ON release_grades BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        try:
+            with self.assertRaises(Exception):
+                attest(
+                    world.store,
+                    digest=sealed["digest"],
+                    grade="attested",
+                    evidence_digest=member,
+                    actor="operator.release",
+                )
+        finally:
+            world.store._db.execute("DROP TRIGGER deny_grade")
+        self.assertEqual(current_grade(world.store, sealed["digest"]), "sealed")
+        self.assertFalse(any(event["tool"] == "operator.release_attest" for event in world.store.audit_events()))
+
+        world.store._append_jsonl = fail  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(JournalError):
+                activate(
+                    world.store,
+                    scope="movement.logistics",
+                    digest=sealed["digest"],
+                    minimum_grade="sealed",
+                    actor="operator.release",
+                )
+        finally:
+            world.store._append_jsonl = original  # type: ignore[method-assign]
+        self.assertIsNone(world.store.active_release("movement.logistics"))
+        self.assertFalse(any(event["tool"] == "operator.release_activate" for event in world.store.audit_events()))
