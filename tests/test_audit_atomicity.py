@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 from odsp.canonical import canonical_bytes, sha256_digest
 from odsp.operator import main
@@ -358,6 +360,88 @@ class AuditAtomicityTest(OdspTest):
         self.assertEqual(caught.exception.code, RECOVERY_HOLD)
         self.assertEqual(model.store.get_run("row-hold")["status"], "claimed")
         self.assertFalse(any(event["detail"].get("phase") == "before_hold" for event in model.store.audit_events()))
+
+    def test_checkpoint_failure_at_each_step_leaves_the_previous_archive(self) -> None:
+        import tarfile
+
+        model = self.world(grants=["operator.checkpoint"])
+        archive = model.root / "checkpoint.tar"
+        first = model.store.write_checkpoint(archive, actor="operator.duty")
+        previous = archive.read_bytes()
+        partial = archive.with_name(archive.name + ".partial")
+        backup = archive.with_name(archive.name + ".previous")
+
+        def fail_tar(*_args: object, **_kwargs: object) -> None:
+            raise OSError("tar failed")
+
+        original_tar = tarfile.open
+        tarfile.open = fail_tar  # type: ignore[assignment]
+        try:
+            with self.assertRaises(OSError):
+                model.store.write_checkpoint(archive, actor="operator.duty")
+        finally:
+            tarfile.open = original_tar  # type: ignore[assignment]
+        self.assertEqual(archive.read_bytes(), previous)
+        self.assertFalse(partial.exists())
+        self.assertFalse(backup.exists())
+
+        def fail_append(_event: dict) -> int:
+            raise OSError("jsonl failed")
+
+        model.store._append_jsonl = fail_append  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(JournalError):
+                model.store.write_checkpoint(archive, actor="operator.duty")
+        finally:
+            del model.store._append_jsonl
+        self.assertEqual(archive.read_bytes(), previous)
+        self.assertFalse(partial.exists())
+        self.assertFalse(backup.exists())
+
+        def fail_commit(self: Store) -> None:
+            raise OSError("commit failed")
+
+        model.store._commit_audit = fail_commit.__get__(model.store, Store)  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(JournalError):
+                model.store.write_checkpoint(archive, actor="operator.duty")
+        finally:
+            del model.store._commit_audit
+        self.assertEqual(archive.read_bytes(), previous)
+        self.assertFalse(partial.exists())
+        self.assertFalse(backup.exists())
+        self.assertEqual(
+            [event["subject_digest"] for event in model.store.audit_events() if event["tool"] == "operator.checkpoint"],
+            [first],
+        )
+
+        real_replace = os.replace
+
+        def fail_publish(src: object, dst: object) -> None:
+            if Path(str(dst)).name.endswith(".tar") and not str(src).endswith(".previous"):
+                raise OSError("replace failed")
+            real_replace(src, dst)  # type: ignore[arg-type]
+
+        os.replace = fail_publish  # type: ignore[assignment]
+        try:
+            with self.assertRaises(OSError):
+                model.store.write_checkpoint(archive, actor="operator.duty")
+        finally:
+            os.replace = real_replace  # type: ignore[assignment]
+        self.assertEqual(archive.read_bytes(), previous)
+        self.assertFalse(partial.exists())
+        self.assertFalse(backup.exists())
+        self.assertTrue(model.store.journal_consistent())
+
+    def test_a_successful_checkpoint_removes_the_previous_backup(self) -> None:
+        model = self.world(grants=["operator.checkpoint"])
+        archive = model.root / "checkpoint.tar"
+        model.store.write_checkpoint(archive, actor="operator.duty")
+        model.store.retain_observation(CAPTURE, operator_id="operator.local")
+        second = model.store.write_checkpoint(archive, actor="operator.duty")
+        self.assertEqual(sha256_digest(archive.read_bytes()), second)
+        self.assertFalse(archive.with_name(archive.name + ".previous").exists())
+        self.assertFalse(archive.with_name(archive.name + ".partial").exists())
 
     def test_a_checkpoint_commit_failure_after_replace_restores_the_archive(self) -> None:
         model = self.world(grants=["operator.checkpoint"])
