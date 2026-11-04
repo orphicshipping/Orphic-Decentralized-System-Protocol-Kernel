@@ -1201,13 +1201,18 @@ class Store:
         temporary = destination.with_name(destination.name + ".partial")
         with self._lock:
             self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            with tarfile.open(temporary, "w") as archive:
-                for name in ("blobs", "receipts", "journal"):
-                    archive.add(self.root / name, arcname=name)
-            digest = sha256_digest(temporary.read_bytes())
-            if actor is None:
-                os.replace(temporary, destination)
-                return digest
+            try:
+                with tarfile.open(temporary, "w") as archive:
+                    for name in ("blobs", "receipts", "journal"):
+                        archive.add(self.root / name, arcname=name)
+                digest = sha256_digest(temporary.read_bytes())
+                if actor is None:
+                    os.replace(temporary, destination)
+                    return digest
+            except Exception:
+                if temporary.exists():
+                    temporary.unlink()
+                raise
             offset: int | None = None
             prior_anchor: bytes | None = None
             try:
@@ -1230,15 +1235,17 @@ class Store:
                     temporary.unlink()
                 raise JournalError("audit journal write failed") from exc
             previous = destination.with_name(destination.name + ".previous")
-            had_previous = destination.is_file()
+            created_previous = False
             try:
-                if had_previous:
+                if destination.is_file():
                     os.replace(destination, previous)
+                    created_previous = True
                 os.replace(temporary, destination)
             except Exception:
-                if destination.is_file() and had_previous and previous.is_file():
-                    destination.unlink()
-                if had_previous and previous.is_file():
+                # Only a backup this call created may replace the archive.
+                if created_previous and previous.is_file():
+                    if destination.is_file():
+                        destination.unlink()
                     os.replace(previous, destination)
                 if temporary.exists():
                     temporary.unlink()

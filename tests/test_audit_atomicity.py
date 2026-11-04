@@ -432,6 +432,62 @@ class AuditAtomicityTest(OdspTest):
         self.assertFalse(partial.exists())
         self.assertFalse(backup.exists())
         self.assertTrue(model.store.journal_consistent())
+        published = [
+            event["subject_digest"]
+            for event in model.store.audit_events()
+            if event["tool"] == "operator.checkpoint"
+        ]
+        self.assertEqual(published[0], sha256_digest(archive.read_bytes()))
+        self.assertGreater(len(published), 1)
+        self.assertNotEqual(published[-1], sha256_digest(archive.read_bytes()))
+
+    def test_a_stale_previous_backup_is_not_restored_over_the_archive(self) -> None:
+        model = self.world(grants=["operator.checkpoint"])
+        archive = model.root / "checkpoint.tar"
+        model.store.write_checkpoint(archive, actor="operator.duty")
+        current = archive.read_bytes()
+        backup = archive.with_name(archive.name + ".previous")
+        backup.write_bytes(b"stale-previous")
+        real_replace = os.replace
+
+        def fail_aside(src: object, dst: object) -> None:
+            if str(dst).endswith(".previous"):
+                raise OSError("cannot move the archive aside")
+            real_replace(src, dst)  # type: ignore[arg-type]
+
+        os.replace = fail_aside  # type: ignore[assignment]
+        try:
+            with self.assertRaises(OSError):
+                model.store.write_checkpoint(archive, actor="operator.duty")
+        finally:
+            os.replace = real_replace  # type: ignore[assignment]
+        self.assertEqual(archive.read_bytes(), current)
+        self.assertEqual(backup.read_bytes(), b"stale-previous")
+        self.assertFalse(archive.with_name(archive.name + ".partial").exists())
+
+    def test_a_tar_failure_removes_the_partial_archive(self) -> None:
+        import tarfile
+
+        model = self.world(grants=["operator.checkpoint"])
+        archive = model.root / "checkpoint.tar"
+        model.store.write_checkpoint(archive, actor="operator.duty")
+        current = archive.read_bytes()
+        partial = archive.with_name(archive.name + ".partial")
+        original = tarfile.open
+
+        def leave_partial(name: object, mode: str = "r", *_args: object, **_kwargs: object):
+            Path(str(name)).write_bytes(b"partial-bytes")
+            raise OSError("tar failed")
+
+        tarfile.open = leave_partial  # type: ignore[assignment]
+        try:
+            with self.assertRaises(OSError):
+                model.store.write_checkpoint(archive, actor="operator.duty")
+        finally:
+            tarfile.open = original  # type: ignore[assignment]
+        self.assertEqual(archive.read_bytes(), current)
+        self.assertFalse(partial.exists())
+        self.assertFalse(archive.with_name(archive.name + ".previous").exists())
 
     def test_a_successful_checkpoint_removes_the_previous_backup(self) -> None:
         model = self.world(grants=["operator.checkpoint"])
