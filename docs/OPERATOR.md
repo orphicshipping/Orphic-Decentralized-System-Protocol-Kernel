@@ -19,6 +19,6 @@ python3 -m odsp.operator review-view --policy OPERATOR_POLICY --evidence-root RO
 
 `review-view` is a static localhost file. It has no resolve control. Resolution stays on `review-resolve`.
 
-`admit`, `retain`, `review-resolve`, `decide`, `checkpoint`, `recovery release`, and `recovery abandon` commit the state change and the audit event together. If the journal write fails, the command exits 2 and the state change is not kept. A failed recovery release leaves the run in `recovery_hold`. It does not execute the run.
+`admit`, `retain`, `recover`, `review-resolve`, `decide`, `checkpoint`, `recovery release`, and `recovery abandon` commit the state change and the audit event together. `plan_create` and `review_request` do the same. If the journal write fails, the command exits 2 and the state change is not kept. A failed recovery release or abandon leaves the run in `recovery_hold` and writes no audit row. It does not execute the run. A failed checkpoint audit does not replace or delete an earlier checkpoint file.
 
 A claimed run marked `recovery_hold` is not resumed by `run_submit`.

@@ -241,14 +241,22 @@ class ReviewFixTest(OdspTest):
             {"instrument_id": INSTRUMENT, "evidence_ids": [evidence_id], "parameters": {"model": "identity"}},
         )
         self.operator_for(world).facade.admit_plan(created["plan_id"], created["digest"])
-        os.chmod(world.store.jsonl_path, 0o444)
+        original = world.store._append_jsonl
+
+        def fail_append(_event: dict) -> int:
+            raise OSError("disk full")
+
+        world.store._append_jsonl = fail_append  # type: ignore[method-assign]
         before = [path for path in world.store.root.joinpath("blobs").rglob("*") if path.is_file()]
-        self.assert_refusal(
-            world.facade,
-            "run_submit",
-            {"plan_id": created["plan_id"], "attempt_key": "journal-blocked"},
-            JOURNAL_UNAVAILABLE,
-        )
+        try:
+            self.assert_refusal(
+                world.facade,
+                "run_submit",
+                {"plan_id": created["plan_id"], "attempt_key": "journal-blocked"},
+                JOURNAL_UNAVAILABLE,
+            )
+        finally:
+            world.store._append_jsonl = original  # type: ignore[method-assign]
         self.assertIsNone(world.store.get_run("journal-blocked"))
         after = [path for path in world.store.root.joinpath("blobs").rglob("*") if path.is_file()]
         self.assertEqual(before, after)

@@ -97,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         json.dump(stream_transport_status(), sys.stdout)
         sys.stdout.write("\n")
         return 0
+    store = None
     try:
         policy = load_policy(Path(args.policy))
         store = Store(Path(args.evidence_root))
@@ -207,6 +208,9 @@ def main(argv: list[str] | None = None) -> int:
     except (PolicyError, CaptureRejected, Refusal, JournalError, json.JSONDecodeError, OSError) as exc:
         sys.stderr.write(f"odsp-operator: {exc}\n")
         return 2
+    finally:
+        if store is not None:
+            store.close()
     return 2
 
 

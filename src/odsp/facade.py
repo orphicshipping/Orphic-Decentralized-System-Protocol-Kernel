@@ -247,14 +247,6 @@ class Facade:
             instrument_id=instrument_id,
             body=body,
         )
-        self.store.audit(
-            principal_id=self.policy.principal_id,
-            kind="plan",
-            tool="plan_create",
-            code=None,
-            subject_digest=digest,
-            detail={"status": stored["status"]},
-        )
         return {
             "plan_id": digest,
             "digest": digest,
@@ -492,21 +484,12 @@ class Facade:
                 "nonce": secrets.token_hex(8),
             }
         )
-        receipt = self.store.put_review(
+        return self.store.put_review(
             review_id=review_id,
             principal_id=self.policy.principal_id,
             subject_digest=subject,
             note=note,
         )
-        self.store.audit(
-            principal_id=self.policy.principal_id,
-            kind="review",
-            tool="review_request",
-            code=None,
-            subject_digest=subject,
-            detail={"review_id": review_id, "status": "pending"},
-        )
-        return receipt
 
     def _tool_review_status(self, arguments: dict[str, Any]) -> dict[str, Any]:
         review_id = self._digest(arguments.get("review_id"))

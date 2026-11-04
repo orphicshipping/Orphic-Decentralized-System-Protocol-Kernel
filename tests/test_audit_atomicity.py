@@ -4,11 +4,31 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 
+from odsp.canonical import canonical_bytes, sha256_digest
 from odsp.operator import main
 from odsp.policy import load_policy
-from odsp.store import JournalError
-from tests.support import CAPTURE, INSTRUMENT, OdspTest
+from odsp.records import validate_observation
+from odsp.refusals import RECOVERY_HOLD, Refusal
+from odsp.store import JournalError, Store
+from tests.support import CAPTURE, INSTRUMENT, OdspTest, write_policy
+
+
+@contextmanager
+def _fail_journal() -> Iterator[None]:
+    """Fail every journal append, including stores opened later by operator.main."""
+    original = Store._append_jsonl
+
+    def fail(self: Store, _event: dict) -> int:
+        raise OSError("disk full")
+
+    Store._append_jsonl = fail  # type: ignore[method-assign]
+    try:
+        yield
+    finally:
+        Store._append_jsonl = original  # type: ignore[method-assign]
 
 
 class AuditAtomicityTest(OdspTest):
@@ -23,14 +43,7 @@ class AuditAtomicityTest(OdspTest):
 
     def test_a_journal_failure_admits_nothing_and_the_command_fails(self) -> None:
         model, operator, plan = self._plan()
-        original = operator.store._append_jsonl
-
-        def fail(_event: dict) -> int:
-            raise OSError("disk full")
-
-        journal = model.store.jsonl_path
-        journal.chmod(0o444)
-        try:
+        with _fail_journal():
             code = main(
                 [
                     "admit",
@@ -44,8 +57,6 @@ class AuditAtomicityTest(OdspTest):
                     plan["digest"],
                 ]
             )
-        finally:
-            journal.chmod(0o644)
         self.assertEqual(code, 2)
         self.assertFalse(operator.store.is_admitted(plan["plan_id"]))
         self.assertFalse(any(event["tool"] == "operator.admit" for event in operator.store.audit_events()))
@@ -69,33 +80,64 @@ class AuditAtomicityTest(OdspTest):
         self.assertFalse(operator.store.is_admitted(plan["plan_id"]))
         self.assertEqual([event["seq"] for event in operator.store.audit_events()], before)
 
+    def _fresh_capture(self, identity: str) -> tuple[dict, str]:
+        payload = dict(CAPTURE)
+        payload["source_identity"] = identity
+        digest = sha256_digest(canonical_bytes(validate_observation(payload)))
+        return payload, digest
+
+    def _has_artifact(self, store: Store, digest: str) -> bool:
+        row = store._db.execute("SELECT digest FROM artifacts WHERE digest = ?", (digest,)).fetchone()
+        return row is not None
+
+    def test_a_fresh_retain_rolls_back_the_insert_and_the_audit(self) -> None:
+        """A new observation, not a replay of the plan's capture.
+
+        Commit-then-audit leaves the artifact row. Audit-then-commit leaves the
+        operator.retain event when the insert is what fails.
+        """
+        model, _operator, _plan = self._plan()
+        payload, digest = self._fresh_capture("fresh-retain-journal")
+        path = model.root / "fresh-capture.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        retain_policy = write_policy(model.root, "operator.retain", ["operator.retain"])
+        self.assertNotEqual(digest, sha256_digest(canonical_bytes(validate_observation(dict(CAPTURE)))))
+        with _fail_journal():
+            code = main(
+                ["retain", "--policy", str(retain_policy), "--evidence-root", str(model.store.root), "--payload", str(path)]
+            )
+        self.assertEqual(code, 2)
+        self.assertFalse(self._has_artifact(model.store, digest))
+        self.assertFalse(
+            any(event["tool"] == "operator.retain" and event["subject_digest"] == digest for event in model.store.audit_events())
+        )
+
+        blocked, blocked_digest = self._fresh_capture("fresh-retain-insert")
+        model.store._db.execute(
+            "CREATE TRIGGER deny_fresh_retain BEFORE INSERT ON artifacts BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        try:
+            with self.assertRaises(Exception):
+                model.store.retain_observation(blocked, operator_id="operator.retain", audit=True)
+        finally:
+            model.store._db.execute("DROP TRIGGER deny_fresh_retain")
+        self.assertFalse(self._has_artifact(model.store, blocked_digest))
+        self.assertFalse(
+            any(
+                event["tool"] == "operator.retain" and event["subject_digest"] == blocked_digest
+                for event in model.store.audit_events()
+            )
+        )
+
     def test_retain_resolve_decide_checkpoint_and_recovery_roll_back_with_the_journal(self) -> None:
         model, operator, _plan = self._plan()
-        payload = dict(CAPTURE)
-        path = model.root / "capture.json"
-        path.write_text(json.dumps(payload), encoding="utf-8")
-        retain_policy = model.root / "retainer.json"
-        # The operator.admit policy cannot retain. A separate principal shares the store.
-        from tests.support import write_policy
-
-        retain_policy = write_policy(model.root, "operator.retain", ["operator.retain"])
-        original = model.store._append_jsonl
+        subject = model.store.retain_observation(CAPTURE, operator_id="operator.local")["digest"]
+        review = model.facade.call("review_request", {"subject_id": subject, "note": "hold"})
 
         def fail(_event: dict) -> int:
             raise OSError("disk full")
 
-        journal = model.store.jsonl_path
-        journal.chmod(0o444)
-        try:
-            code = main(
-                ["retain", "--policy", str(retain_policy), "--evidence-root", str(model.store.root), "--payload", str(path)]
-            )
-        finally:
-            journal.chmod(0o644)
-        self.assertEqual(code, 2)
-        self.assertFalse(any(event["tool"] == "operator.retain" for event in model.store.audit_events()))
-        subject = model.store.retain_observation(CAPTURE, operator_id="operator.local")["digest"]
-        review = model.facade.call("review_request", {"subject_id": subject, "note": "hold"})
+        original = model.store._append_jsonl
         model.store._append_jsonl = fail  # type: ignore[method-assign]
         try:
             with self.assertRaises(JournalError):
@@ -162,3 +204,142 @@ class AuditAtomicityTest(OdspTest):
             model.store._append_jsonl = original  # type: ignore[method-assign]
         stages = model.store.list_stages()
         self.assertFalse(any(row["stage"] == "decision" for row in stages))
+        self.assertFalse(
+            any(event["kind"] == "stage" and event["detail"].get("stage") == "decision" for event in model.store.audit_events())
+        )
+        model.store._db.execute(
+            "CREATE TRIGGER deny_decision BEFORE INSERT ON stages "
+            "WHEN NEW.stage = 'decision' BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        try:
+            with self.assertRaises(Exception):
+                model.store.retain_stage(
+                    "decision",
+                    "entity-1",
+                    {"schema": "odsp.decision.v1", "record_type": "decision", "choice": "hold"},
+                    actor=policy.principal_id,
+                    grants=set(),
+                    policy=policy,
+                    cited_results=[result["identity"]],
+                    cited_verifications=[verification["identity"]],
+                )
+        finally:
+            model.store._db.execute("DROP TRIGGER deny_decision")
+        self.assertFalse(any(row["stage"] == "decision" for row in model.store.list_stages()))
+        self.assertFalse(
+            any(event["kind"] == "stage" and event["detail"].get("stage") == "decision" for event in model.store.audit_events())
+        )
+
+    def test_plan_create_and_review_request_roll_back_with_the_journal(self) -> None:
+        model = self.world()
+        evidence = model.store.retain_observation(CAPTURE, operator_id="operator.local")["digest"]
+        arguments = {"instrument_id": INSTRUMENT, "evidence_ids": [evidence], "parameters": {"model": "identity"}}
+
+        def fail(_event: dict) -> int:
+            raise OSError("disk full")
+
+        original = model.store._append_jsonl
+        model.store._append_jsonl = fail  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Refusal):
+                model.facade.call("plan_create", arguments)
+        finally:
+            model.store._append_jsonl = original  # type: ignore[method-assign]
+        self.assertEqual(int(model.store._db.execute("SELECT COUNT(*) FROM plans").fetchone()[0]), 0)
+        self.assertFalse(any(event["kind"] == "plan" for event in model.store.audit_events()))
+
+        model.store._db.execute("CREATE TRIGGER deny_plan BEFORE INSERT ON plans BEGIN SELECT RAISE(ABORT, 'injected'); END")
+        try:
+            with self.assertRaises(Refusal):
+                model.facade.call("plan_create", arguments)
+        finally:
+            model.store._db.execute("DROP TRIGGER deny_plan")
+        self.assertEqual(int(model.store._db.execute("SELECT COUNT(*) FROM plans").fetchone()[0]), 0)
+        self.assertFalse(any(event["kind"] == "plan" for event in model.store.audit_events()))
+
+        created = model.facade.call("plan_create", arguments)
+        self.assertEqual(created["status"], "proposed")
+        plan_events = [event for event in model.store.audit_events() if event["kind"] == "plan"]
+        self.assertEqual(len(plan_events), 1)
+        self.assertEqual(plan_events[0]["detail"], {"status": "proposed"})
+
+        model.store._append_jsonl = fail  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Refusal):
+                model.facade.call("review_request", {"subject_id": evidence, "note": "hold"})
+        finally:
+            model.store._append_jsonl = original  # type: ignore[method-assign]
+        self.assertEqual(int(model.store._db.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]), 0)
+        self.assertFalse(any(event["kind"] == "review" and event["tool"] == "review_request" for event in model.store.audit_events()))
+
+        model.store._db.execute(
+            "CREATE TRIGGER deny_review BEFORE INSERT ON reviews BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        try:
+            with self.assertRaises(Refusal):
+                model.facade.call("review_request", {"subject_id": evidence, "note": "hold"})
+        finally:
+            model.store._db.execute("DROP TRIGGER deny_review")
+        self.assertEqual(int(model.store._db.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]), 0)
+        self.assertFalse(any(event["kind"] == "review" and event["tool"] == "review_request" for event in model.store.audit_events()))
+
+        review = model.facade.call("review_request", {"subject_id": evidence, "note": "hold"})
+        self.assertEqual(review["status"], "pending")
+        review_events = [
+            event for event in model.store.audit_events() if event["kind"] == "review" and event["tool"] == "review_request"
+        ]
+        self.assertEqual(len(review_events), 1)
+        self.assertEqual(review_events[0]["detail"]["review_id"], review["review_id"])
+
+    def test_release_and_abandon_do_not_audit_a_missed_update(self) -> None:
+        model = self.world(grants=["capabilities.list"])
+        plan = "sha256:" + "11" * 32
+        model.store.claim_run(attempt_key="row-release", plan_digest=plan, principal_id="model.survey")
+        model.store.hold_for_recovery("row-release", actor="operator.duty")
+        model.store._db.execute(
+            "CREATE TRIGGER skip_release BEFORE UPDATE ON runs "
+            "WHEN NEW.status = 'claimed' BEGIN SELECT RAISE(IGNORE); END"
+        )
+        with self.assertRaises(Refusal) as caught:
+            model.store.release_recovery("row-release", actor="operator.duty")
+        self.assertEqual(caught.exception.code, RECOVERY_HOLD)
+        self.assertEqual(model.store.get_run("row-release")["status"], "recovery_hold")
+        self.assertFalse(any(event["detail"].get("phase") == "before_release" for event in model.store.audit_events()))
+
+        model.store.claim_run(attempt_key="row-abandon", plan_digest=plan, principal_id="model.survey")
+        model.store.hold_for_recovery("row-abandon", actor="operator.duty")
+        model.store._db.execute(
+            "CREATE TRIGGER skip_abandon BEFORE UPDATE ON runs "
+            "WHEN NEW.status = 'failed' BEGIN SELECT RAISE(IGNORE); END"
+        )
+        with self.assertRaises(Refusal) as abandoned:
+            model.store.abandon_recovery("row-abandon", actor="operator.duty")
+        self.assertEqual(abandoned.exception.code, RECOVERY_HOLD)
+        self.assertEqual(model.store.get_run("row-abandon")["status"], "recovery_hold")
+        self.assertFalse(any(event["detail"].get("phase") == "before_abandon" for event in model.store.audit_events()))
+
+    def test_a_failed_checkpoint_audit_keeps_the_previous_archive(self) -> None:
+        model = self.world(grants=["operator.checkpoint"])
+        archive = model.root / "checkpoint.tar"
+        first = model.store.write_checkpoint(archive, actor="operator.duty")
+        previous = archive.read_bytes()
+        self.assertEqual(sha256_digest(previous), first)
+        original = model.store._append_jsonl
+
+        def fail(_event: dict) -> int:
+            raise OSError("disk full")
+
+        model.store._append_jsonl = fail  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(JournalError):
+                model.store.write_checkpoint(archive, actor="operator.duty")
+        finally:
+            model.store._append_jsonl = original  # type: ignore[method-assign]
+        self.assertTrue(archive.is_file())
+        self.assertEqual(archive.read_bytes(), previous)
+        self.assertFalse(archive.with_name(archive.name + ".partial").exists())
+        self.assertEqual(
+            [event["subject_digest"] for event in model.store.audit_events() if event["tool"] == "operator.checkpoint"],
+            [first],
+        )
+        self.assertTrue(model.store.journal_consistent())

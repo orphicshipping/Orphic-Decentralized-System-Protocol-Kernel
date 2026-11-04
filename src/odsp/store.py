@@ -479,7 +479,8 @@ class Store:
 
     def put_plan(self, *, digest: str, principal_id: str, instrument_id: str, body: dict[str, Any]) -> dict[str, Any]:
         encoded = canonical_bytes(body).decode("ascii")
-        with self._lock:
+
+        def change() -> dict[str, Any]:
             existing = self._db.execute("SELECT status, created_at FROM plans WHERE digest = ?", (digest,)).fetchone()
             if existing is None:
                 created_at = _now()
@@ -487,12 +488,21 @@ class Store:
                     "INSERT INTO plans (digest, principal_id, instrument_id, body, status, created_at) VALUES (?, ?, ?, ?, 'proposed', ?)",
                     (digest, principal_id, instrument_id, encoded, created_at),
                 )
-                self._db.commit()
                 status = "proposed"
             else:
                 status = existing["status"]
                 created_at = existing["created_at"]
-        return {"plan_id": digest, "digest": digest, "status": status, "created_at": created_at}
+            return {"plan_id": digest, "digest": digest, "status": status, "created_at": created_at}
+
+        return self._commit_with_audit(
+            change,
+            principal_id=principal_id,
+            kind="plan",
+            tool="plan_create",
+            code=None,
+            subject_digest=digest,
+            detail_of=lambda receipt: {"status": receipt["status"]},
+        )
 
     def get_plan(self, digest: str) -> sqlite3.Row:
         with self._lock:
@@ -690,8 +700,8 @@ class Store:
         return [dict(row) for row in rows]
 
     def put_review(self, *, review_id: str, principal_id: str, subject_digest: str, note: str) -> dict[str, Any]:
-        created_at = _now()
-        with self._lock:
+        def change() -> dict[str, Any]:
+            created_at = _now()
             self._db.execute(
                 """
                 INSERT INTO reviews (review_id, principal_id, subject_digest, note, status, created_at)
@@ -699,15 +709,24 @@ class Store:
                 """,
                 (review_id, principal_id, subject_digest, note, created_at),
             )
-            self._db.commit()
-        return {
-            "review_id": review_id,
-            "status": "pending",
-            "subject_digest": subject_digest,
-            "held": True,
-            "model_writable": False,
-            "created_at": created_at,
-        }
+            return {
+                "review_id": review_id,
+                "status": "pending",
+                "subject_digest": subject_digest,
+                "held": True,
+                "model_writable": False,
+                "created_at": created_at,
+            }
+
+        return self._commit_with_audit(
+            change,
+            principal_id=principal_id,
+            kind="review",
+            tool="review_request",
+            code=None,
+            subject_digest=subject_digest,
+            detail_of=lambda receipt: {"review_id": receipt["review_id"], "status": "pending"},
+        )
 
     def review_owner(self, review_id: str) -> str:
         row = self._db.execute("SELECT principal_id FROM reviews WHERE review_id = ?", (review_id,)).fetchone()
@@ -1096,43 +1115,48 @@ class Store:
             tmp.unlink()
 
     def hold_for_recovery(self, attempt_key: str, *, actor: str) -> dict[str, Any]:
-        """Freeze a claimed run. The audit is written before the status change."""
-        with self._lock:
+        """Freeze a claimed run. The status change and its audit commit together."""
+
+        def change() -> dict[str, Any]:
             row = self._db.execute("SELECT status FROM runs WHERE attempt_key = ?", (attempt_key,)).fetchone()
             if row is None:
                 raise Refusal(NOT_FOUND, "No run is stored under that attempt key.")
             if row["status"] != "claimed":
                 raise Refusal(RECOVERY_HOLD, "Only a claimed run can be held for recovery.")
-            self.audit(
-                principal_id=actor,
-                kind="run",
-                tool="operator.recover",
-                code=RECOVERY_HOLD,
-                subject_digest=None,
-                detail={"attempt_key": attempt_key, "phase": "before_hold"},
-            )
-            self._db.execute(
+            cursor = self._db.execute(
                 "UPDATE runs SET status = 'recovery_hold' WHERE attempt_key = ? AND status = 'claimed'",
                 (attempt_key,),
             )
-            self._db.commit()
-        return {"attempt_key": attempt_key, "status": "recovery_hold", "owner": actor}
+            if cursor.rowcount != 1:
+                raise Refusal(RECOVERY_HOLD, "Only a claimed run can be held for recovery.")
+            return {"attempt_key": attempt_key, "status": "recovery_hold", "owner": actor}
+
+        return self._commit_with_audit(
+            change,
+            principal_id=actor,
+            kind="run",
+            tool="operator.recover",
+            code=RECOVERY_HOLD,
+            subject_digest=None,
+            detail_of=lambda _receipt: {"attempt_key": attempt_key, "phase": "before_hold"},
+        )
 
     def release_recovery(self, attempt_key: str, *, actor: str) -> dict[str, Any]:
         """Hand a held run back to an authenticated operator. Does not execute it."""
-        with self._lock:
+        stamp = _claim_stamp()
+
+        def change() -> dict[str, Any]:
             row = self._db.execute("SELECT status FROM runs WHERE attempt_key = ?", (attempt_key,)).fetchone()
             if row is None:
                 raise Refusal(NOT_FOUND, "No run is stored under that attempt key.")
             if row["status"] != "recovery_hold":
                 raise Refusal(RECOVERY_HOLD, "Only a held run can be released.")
-        stamp = _claim_stamp()
-
-        def change() -> dict[str, Any]:
-            self._db.execute(
+            cursor = self._db.execute(
                 "UPDATE runs SET status = 'claimed', created_at = ?, detail = ?, principal_id = ? WHERE attempt_key = ? AND status = 'recovery_hold'",
                 (stamp, canonical_bytes(_claim_detail()).decode("ascii"), actor, attempt_key),
             )
+            if cursor.rowcount != 1:
+                raise Refusal(RECOVERY_HOLD, "Only a held run can be released.")
             return {"attempt_key": attempt_key, "status": "claimed", "owner": actor}
 
         return self._commit_with_audit(
@@ -1146,18 +1170,18 @@ class Store:
         )
 
     def abandon_recovery(self, attempt_key: str, *, actor: str) -> dict[str, Any]:
-        with self._lock:
+        def change() -> dict[str, Any]:
             row = self._db.execute("SELECT status FROM runs WHERE attempt_key = ?", (attempt_key,)).fetchone()
             if row is None:
                 raise Refusal(NOT_FOUND, "No run is stored under that attempt key.")
             if row["status"] != "recovery_hold":
                 raise Refusal(RECOVERY_HOLD, "Only a held run can be abandoned.")
-
-        def change() -> dict[str, Any]:
-            self._db.execute(
+            cursor = self._db.execute(
                 "UPDATE runs SET status = 'failed', result_digest = NULL WHERE attempt_key = ? AND status = 'recovery_hold'",
                 (attempt_key,),
             )
+            if cursor.rowcount != 1:
+                raise Refusal(RECOVERY_HOLD, "Only a held run can be abandoned.")
             return {"attempt_key": attempt_key, "status": "failed", "owner": actor}
 
         return self._commit_with_audit(
@@ -1186,7 +1210,6 @@ class Store:
                 return digest
             offset: int | None = None
             prior_anchor: bytes | None = None
-            replaced = False
             try:
                 self._db.execute("BEGIN IMMEDIATE")
                 offset, prior_anchor = self._record_audit(
@@ -1197,20 +1220,19 @@ class Store:
                     subject_digest=digest,
                     detail={"phase": "checkpoint", "digest": digest},
                 )
-                os.replace(temporary, destination)
-                replaced = True
                 self._commit_audit()
-                return digest
             except Exception as exc:
                 self._db.rollback()
                 if offset is not None:
                     self._truncate_jsonl(offset)
                     self._restore_anchor(prior_anchor)
-                if replaced and destination.is_file():
-                    destination.unlink()
                 if temporary.exists():
                     temporary.unlink()
                 raise JournalError("audit journal write failed") from exc
+            # Replace only after the audit commits, so a failed journal write
+            # cannot delete a checkpoint this call would have overwritten.
+            os.replace(temporary, destination)
+            return digest
 
     @staticmethod
     def restore_checkpoint(archive: Path, root: Path, *, expected_digest: str) -> "Store":
