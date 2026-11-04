@@ -10,8 +10,16 @@ import odsp.facade as facade_mod
 import odsp.release as release_mod
 from odsp.mcp_server import _dispatch, tool_descriptors
 from odsp.operator import main
-from odsp.refusals import RELEASE_ACTIVE, RELEASE_EVIDENCE, RELEASE_GRADE, RELEASE_STALE, RELEASE_UNSEALED, Refusal
-from odsp.release import activate, affected_digests, attest, recall, refuse_if_stale, seal, supersede
+from odsp.refusals import (
+    RELEASE_ACTIVE,
+    RELEASE_EVIDENCE,
+    RELEASE_GRADE,
+    RELEASE_STALE,
+    RELEASE_UNBOUND,
+    RELEASE_UNSEALED,
+    Refusal,
+)
+from odsp.release import activate, affected_digests, attest, clear_stale_principal, recall, refuse_if_stale, seal, supersede
 from odsp.store import JournalError
 from odsp.surface import READ_TOOLS, TOOLS
 from tests.support import CAPTURE, OdspTest, write_policy
@@ -271,7 +279,7 @@ class ReleaseServeTest(OdspTest):
         self.assertEqual(fresh["digest"], successor["digest"])
         with self.assertRaises(Refusal) as stolen:
             world.facade.call("capabilities_list", {"session": "reader-b"})
-        self.assertEqual(stolen.exception.code, RELEASE_STALE)
+        self.assertEqual(stolen.exception.code, RELEASE_UNBOUND)
         self.assertEqual(stolen.exception.message, "This session is not bound to the authenticated principal.")
         self.assertEqual(world.store.release_session("reader-b")["principal_id"], "model.reader")
         borrowed = world.store._db.execute(
@@ -281,10 +289,12 @@ class ReleaseServeTest(OdspTest):
         self.assertEqual(int(borrowed), 0)
         with self.assertRaises(Refusal) as direct:
             refuse_if_stale(world.store, "reader-b", world.facade.policy.principal_id)
+        self.assertEqual(direct.exception.code, RELEASE_UNBOUND)
         self.assertEqual(direct.exception.message, "This session is not bound to the authenticated principal.")
         quiet = self.world("model.quiet", grants=["capabilities.list"], store=world.store, root=world.root)
         with self.assertRaises(Refusal) as unbound:
             refuse_if_stale(world.store, "reader-b", quiet.facade.policy.principal_id)
+        self.assertEqual(unbound.exception.code, RELEASE_UNBOUND)
         self.assertEqual(unbound.exception.message, "This session is not bound to the authenticated principal.")
         original = facade_mod.refuse_if_stale
         facade_mod.refuse_if_stale = lambda *_args, **_kwargs: None
@@ -293,6 +303,7 @@ class ReleaseServeTest(OdspTest):
                 quiet.facade.call("capabilities_list", {"session": "reader-b"})
         finally:
             facade_mod.refuse_if_stale = original
+        self.assertEqual(on_read.exception.code, RELEASE_UNBOUND)
         self.assertEqual(on_read.exception.message, "This session is not bound to the authenticated principal.")
         own = quiet.facade.call("capabilities_list", {"session": "reader-quiet"})
         self.assertEqual(own["digest"], successor["digest"])
@@ -711,3 +722,170 @@ class ReleaseServeTest(OdspTest):
             world.store._db.execute("DROP TRIGGER deny_clear")
         self.assertEqual(world.store.active_release("movement.logistics")["digest"], sealed["digest"])
         self.assertFalse(any(event["tool"] == "operator.release_recall" for event in world.store.audit_events()))
+
+    def test_a_read_without_a_session_follows_the_successor(self) -> None:
+        world, member, sealed, *_rest = self._activate()
+        quiet = self.world("model.quiet", grants=["capabilities.list"], store=world.store, root=world.root)
+        first = quiet.facade.call("capabilities_list", {})
+        self.assertEqual(first["digest"], sealed["digest"])
+        world.facade.call("capabilities_list", {"session": "reader-a"})
+        successor = self._successor(world, member, sealed)
+        supersede(world.store, scope="movement.logistics", digest=successor["digest"], actor="operator.release")
+        followed = quiet.facade.call("capabilities_list", {})
+        self.assertEqual(followed["digest"], successor["digest"])
+        with self.assertRaises(Refusal) as pinned:
+            world.facade.call("capabilities_list", {})
+        self.assertEqual(pinned.exception.code, RELEASE_STALE)
+
+    def test_same_digest_downgrade_is_refused_inside_the_write(self) -> None:
+        world, member = self._member()
+        sealed = seal(world.store, _body(member), actor="operator.release")
+        attest(world.store, digest=sealed["digest"], grade="attested", evidence_digest=member, actor="operator.release")
+        first = activate(
+            world.store,
+            scope="movement.logistics",
+            digest=sealed["digest"],
+            minimum_grade="attested",
+            actor="operator.release",
+        )
+        real_active = world.store.active_release
+        calls = {"n": 0}
+
+        def hide_then_show(scope: str):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return None
+            return real_active(scope)
+
+        world.store.active_release = hide_then_show  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Refusal) as lowered:
+                activate(
+                    world.store,
+                    scope="movement.logistics",
+                    digest=sealed["digest"],
+                    minimum_grade="sealed",
+                    actor="operator.release",
+                )
+        finally:
+            world.store.active_release = real_active  # type: ignore[method-assign]
+        self.assertEqual(lowered.exception.code, RELEASE_GRADE)
+        self.assertEqual(lowered.exception.message, "Activation cannot lower the minimum grade.")
+        self.assertGreaterEqual(calls["n"], 2)
+        self.assertEqual(real_active("movement.logistics")["minimum_grade"], "attested")
+        self.assertEqual(real_active("movement.logistics")["activated_at"], first["activated_at"])
+
+    def test_session_clear_leaves_other_sessions_in_place(self) -> None:
+        world, _member, sealed, *_rest = self._activate()
+        successor = self._successor(world, _member, sealed)
+
+        def pin(session_id: str, principal_id: str, digest: str) -> None:
+            world.store.pin_release_session(
+                session_id=session_id,
+                principal_id=principal_id,
+                digest=digest,
+                release_id=session_id,
+                grade="sealed",
+                activated_at="2026-11-04T00:00:00Z",
+            )
+
+        pin("a-stale", "holder.a", sealed["digest"])
+        pin("a-live", "holder.a", successor["digest"])
+        pin("b-stale", "holder.b", sealed["digest"])
+        world.store._db.execute(
+            "UPDATE release_sessions SET status = 'stale' WHERE session_id IN ('a-stale', 'b-stale')"
+        )
+        cleared = clear_stale_principal(world.store, "holder.a", actor="operator.release")
+        self.assertEqual(cleared["cleared"], 1)
+        self.assertIsNone(world.store.release_session("a-stale"))
+        self.assertEqual(world.store.release_session("a-live")["status"], "active")
+        self.assertEqual(world.store.release_session("b-stale")["status"], "stale")
+        self.assertEqual(world.store.release_session("b-stale")["principal_id"], "holder.b")
+        before = [event for event in world.store.audit_events() if event["tool"] == "operator.release_session_clear"]
+        with self.assertRaises(Refusal) as unknown:
+            clear_stale_principal(world.store, "holder.missing", actor="operator.release")
+        self.assertEqual(unknown.exception.message, "That principal has no stale release session.")
+        self.assertEqual(
+            [event for event in world.store.audit_events() if event["tool"] == "operator.release_session_clear"],
+            before,
+        )
+
+    def test_seal_attest_activate_and_session_clear_fail_in_both_commit_orders(self) -> None:
+        world, member = self._member()
+        body = _body(member)
+
+        def fail(_event: dict) -> int:
+            raise OSError("disk full")
+
+        original = world.store._append_jsonl
+        world.store._db.execute(
+            "CREATE TRIGGER deny_release BEFORE INSERT ON releases BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        try:
+            with self.assertRaises(Exception):
+                seal(world.store, body, actor="operator.release")
+        finally:
+            world.store._db.execute("DROP TRIGGER deny_release")
+        self.assertEqual(int(world.store._db.execute("SELECT COUNT(*) FROM releases").fetchone()[0]), 0)
+        self.assertFalse(any(event["tool"] == "operator.release_seal" for event in world.store.audit_events()))
+
+        sealed = seal(world.store, body, actor="operator.release")
+        world.store._append_jsonl = fail  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Exception):
+                attest(
+                    world.store,
+                    digest=sealed["digest"],
+                    grade="attested",
+                    evidence_digest=member,
+                    actor="operator.release",
+                )
+        finally:
+            world.store._append_jsonl = original  # type: ignore[method-assign]
+        self.assertEqual(release_mod.current_grade(world.store, sealed["digest"]), "sealed")
+        self.assertFalse(any(event["tool"] == "operator.release_attest" for event in world.store.audit_events()))
+
+        world.store._db.execute(
+            "CREATE TRIGGER deny_pointer BEFORE INSERT ON release_activation BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        try:
+            with self.assertRaises(Exception):
+                activate(
+                    world.store,
+                    scope="movement.logistics",
+                    digest=sealed["digest"],
+                    minimum_grade="sealed",
+                    actor="operator.release",
+                )
+        finally:
+            world.store._db.execute("DROP TRIGGER deny_pointer")
+        self.assertIsNone(world.store.active_release("movement.logistics"))
+        self.assertFalse(any(event["tool"] == "operator.release_activate" for event in world.store.audit_events()))
+
+        world.store.pin_release_session(
+            session_id="clear-me",
+            principal_id="holder.clear",
+            digest=sealed["digest"],
+            release_id="clear-me",
+            grade="sealed",
+            activated_at="2026-11-04T00:00:00Z",
+        )
+        world.store._db.execute("UPDATE release_sessions SET status = 'stale' WHERE session_id = 'clear-me'")
+        world.store._append_jsonl = fail  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Exception):
+                clear_stale_principal(world.store, "holder.clear", actor="operator.release")
+        finally:
+            world.store._append_jsonl = original  # type: ignore[method-assign]
+        self.assertEqual(world.store.release_session("clear-me")["status"], "stale")
+        self.assertFalse(any(event["tool"] == "operator.release_session_clear" for event in world.store.audit_events()))
+        world.store._db.execute(
+            "CREATE TRIGGER deny_session BEFORE DELETE ON release_sessions BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        try:
+            with self.assertRaises(Exception):
+                clear_stale_principal(world.store, "holder.clear", actor="operator.release")
+        finally:
+            world.store._db.execute("DROP TRIGGER deny_session")
+        self.assertEqual(world.store.release_session("clear-me")["status"], "stale")
+        self.assertFalse(any(event["tool"] == "operator.release_session_clear" for event in world.store.audit_events()))

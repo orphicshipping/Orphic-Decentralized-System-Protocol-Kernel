@@ -34,6 +34,7 @@ from odsp.refusals import (
     NOT_FOUND,
     PRINCIPAL_MISMATCH,
     RELEASE_STALE,
+    RELEASE_UNBOUND,
     SELF_ADMISSION_FORBIDDEN,
     UNADMITTED_PLAN,
     OUTCOME_UNKNOWN,
@@ -129,7 +130,7 @@ class Facade:
             return
         row = self.store.release_session(session)
         if row is not None and row["principal_id"] != self.policy.principal_id:
-            raise Refusal(RELEASE_STALE, "This session is not bound to the authenticated principal.")
+            raise Refusal(RELEASE_UNBOUND, "This session is not bound to the authenticated principal.")
 
     def _release_gate(self, arguments: dict[str, Any]) -> None:
         session = arguments.get("session")

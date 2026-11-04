@@ -21,6 +21,7 @@ from odsp.refusals import (
     RELEASE_EVIDENCE,
     RELEASE_GRADE,
     RELEASE_STALE,
+    RELEASE_UNBOUND,
     RELEASE_UNSEALED,
     RELEASE_VERIFIER,
     Refusal,
@@ -503,7 +504,7 @@ def refuse_if_stale(store: Store, session_id: str | None, principal_id: str | No
     if session_id:
         row = store.release_session(session_id)
         if row is not None and principal_id and row["principal_id"] != principal_id:
-            raise Refusal(RELEASE_STALE, "This session is not bound to the authenticated principal.")
+            raise Refusal(RELEASE_UNBOUND, "This session is not bound to the authenticated principal.")
         if row is not None and row["status"] == "stale":
             raise Refusal(RELEASE_STALE, "This session is pinned to a superseded release.", envelope=stale_envelope(row))
     if principal_id:
@@ -520,7 +521,10 @@ def clear_stale_principal(store: Store, principal_id: str, *, actor: str) -> dic
             "DELETE FROM release_sessions WHERE principal_id = ? AND status = 'stale'",
             (principal_id,),
         )
-        return {"principal_id": principal_id, "cleared": int(cursor.rowcount)}
+        cleared = int(cursor.rowcount)
+        if cleared == 0:
+            raise Refusal(RELEASE_STALE, "That principal has no stale release session.")
+        return {"principal_id": principal_id, "cleared": cleared}
 
     return store._commit_with_audit(
         change,
