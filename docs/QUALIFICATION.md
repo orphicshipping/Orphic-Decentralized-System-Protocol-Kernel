@@ -34,6 +34,6 @@ These rows cite a local numeric receipt. They are not a green GitHub Actions run
 
 - `geo.radiometry` — Planck 10 µm / 300 K reference 9.924033330070701 in `tests/test_w3_ports.py`.
 - `materials.thermochemical_benchmark` — `tests/test_w5_ports.py` on `tests/fixtures/pilot/materials-thermochemistry.json`.
-- `math.covariance_propagation` — identity model in `tests/test_e2e.py`.
+- `math.covariance_propagation` — `tests.test_e2e.EndToEndTest.test_inspect_plan_admit_run_retain_compare_review` at `3ff6fda`. Identity trace of station A is 0.875. `scale_half` trace is 0.21875. The compare delta is -0.65625.
 
 `geo.crs_reproject`, `materials.cantera_import`, and `materials.julia_import` are IMPLEMENTED-LOCAL. The unit workflow installs the pyproj pin, and the imports were observed on this machine. There is no green CI receipt.

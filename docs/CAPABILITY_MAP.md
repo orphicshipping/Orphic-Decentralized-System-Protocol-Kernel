@@ -54,7 +54,7 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 
 ### Mathematics, inference and optimization
 
-- `math.covariance_propagation` — QUALIFIED. Evidence: tests/test_e2e.py identity model. Pilot: `src/ciw/covariance_artifact checks`.
+- `math.covariance_propagation` — QUALIFIED. Evidence: tests.test_e2e.EndToEndTest.test_inspect_plan_admit_run_retain_compare_review at 3ff6fda: identity trace 0.875, scale_half trace 0.21875, delta -0.65625. Pilot: `src/ciw/covariance_artifact checks`.
 - `math.free_energy_reference` — IMPLEMENTED-LOCAL. Evidence: tests/test_w5_ports.py Joseph mean 0.5. Pilot: `src/ciw/free_energy_math.py`.
 
 ### Software and computation

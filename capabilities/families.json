@@ -171,7 +171,7 @@
         {
           "id": "math.covariance_propagation",
           "status": "QUALIFIED",
-          "evidence": "tests/test_e2e.py identity model",
+          "evidence": "tests.test_e2e.EndToEndTest.test_inspect_plan_admit_run_retain_compare_review at 3ff6fda: identity trace 0.875, scale_half trace 0.21875, delta -0.65625",
           "pilot_source": "src/ciw/covariance_artifact checks"
         },
         {
