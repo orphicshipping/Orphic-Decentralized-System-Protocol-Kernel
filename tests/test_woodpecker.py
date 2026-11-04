@@ -17,33 +17,50 @@ WP = ROOT / ".woodpecker.yml"
 DOC = ROOT / "docs/WOODPECKER.md"
 
 
-def _ci_commands(text: str) -> list[str]:
-    """Values of GitHub Actions `run:` keys. A prefix is part of the command."""
-    commands = []
+def _ci_jobs(text: str) -> dict[str, list[str]]:
+    """Commands for each GitHub Actions job. A prefix stays part of that job's command."""
+    jobs: dict[str, list[str]] = {}
+    current: str | None = None
+    in_jobs = False
     for line in text.splitlines():
+        if line.startswith("jobs:"):
+            in_jobs = True
+            continue
+        if not in_jobs:
+            continue
+        if line.startswith("  ") and not line.startswith("   ") and line.rstrip().endswith(":"):
+            current = line.strip()[:-1]
+            jobs.setdefault(current, [])
+            continue
         stripped = line.strip()
-        if stripped.startswith("run:"):
-            commands.append(stripped.split("run:", 1)[1].strip())
-    return commands
+        if current is not None and stripped.startswith("run:"):
+            jobs[current].append(stripped.split("run:", 1)[1].strip())
+    return jobs
 
 
-def _woodpecker_commands(text: str) -> list[str]:
-    """Items under a Woodpecker `commands:` list. A prefix is part of the command."""
-    commands: list[str] = []
+def _woodpecker_steps(text: str) -> dict[str, list[str]]:
+    """Commands for each Woodpecker step. A prefix stays part of that step's command."""
+    steps: dict[str, list[str]] = {}
+    current: str | None = None
     in_commands = False
     for line in text.splitlines():
         stripped = line.strip()
+        if stripped.startswith("- name:"):
+            current = stripped.split(":", 1)[1].strip()
+            steps.setdefault(current, [])
+            in_commands = False
+            continue
+        if current is None:
+            continue
         if stripped == "commands:":
             in_commands = True
             continue
-        if not in_commands:
+        if in_commands and stripped.startswith("- "):
+            steps[current].append(stripped[2:].strip())
             continue
-        if stripped.startswith("- "):
-            commands.append(stripped[2:].strip())
-            continue
-        if stripped and not line.startswith((" ", "\t")):
+        if in_commands and stripped and not line.startswith((" ", "\t")):
             in_commands = False
-    return commands
+    return steps
 
 
 def _has_command(commands: list[str], expected: str) -> bool:
@@ -54,8 +71,10 @@ class WoodpeckerCiTest(OdspTest):
     def test_woodpecker_runs_the_same_unit_commands_and_pins(self) -> None:
         ci = CI.read_text(encoding="utf-8")
         wp = WP.read_text(encoding="utf-8")
-        runs = _ci_commands(ci)
-        woodpecker = _woodpecker_commands(wp)
+        jobs = _ci_jobs(ci)
+        steps = _woodpecker_steps(wp)
+        runs = jobs["unit"]
+        woodpecker = steps["unit"]
         unit = (
             "python -m pip install -r requirements-test.txt",
             'python -m pip install --target "$HOME/.odsp-pin" "pyproj==3.7.2"',
@@ -81,16 +100,37 @@ class WoodpeckerCiTest(OdspTest):
         self.assertNotIn("from_secret", wp)
         self.assertIn("ODSP_POSTGRES_DSN:", ci)
         coordinator = "PYTHONPATH=src python -W error::ResourceWarning -m unittest tests.test_coordinator -q"
-        self.assertTrue(_has_command(runs, coordinator))
+        self.assertTrue(_has_command(jobs["coordinator"], coordinator))
+        self.assertFalse(_has_command(runs, coordinator))
         self.assertFalse(any("tests.test_coordinator" in command for command in woodpecker))
 
     def test_a_prefixed_step_is_not_the_required_command(self) -> None:
         required = 'ODSP_PYPROJ_PREFIX="$HOME/.odsp-pin" PYTHONPATH=src python -W error::ResourceWarning -m unittest discover -s tests -t .'
         prefixed = f"true || {required}"
-        self.assertFalse(_has_command(_ci_commands(f"run: {prefixed}\n"), required))
-        self.assertFalse(_has_command(_woodpecker_commands(f"commands:\n  - {prefixed}\n"), required))
-        self.assertTrue(_has_command(_ci_commands(f"run: {required}\n"), required))
-        self.assertTrue(_has_command(_woodpecker_commands(f"commands:\n  - {required}\n"), required))
+        ci = (
+            "jobs:\n"
+            "  unit:\n"
+            "    steps:\n"
+            f"      - name: unit\n        run: {prefixed}\n"
+            "  coordinator:\n"
+            "    steps:\n"
+            f"      - name: coordinator\n        run: {required}\n"
+        )
+        jobs = _ci_jobs(ci)
+        self.assertFalse(_has_command(jobs["unit"], required))
+        self.assertTrue(_has_command(jobs["coordinator"], required))
+        woodpecker = (
+            "steps:\n"
+            "  - name: unit\n"
+            "    commands:\n"
+            f"      - {prefixed}\n"
+            "  - name: other\n"
+            "    commands:\n"
+            f"      - {required}\n"
+        )
+        steps = _woodpecker_steps(woodpecker)
+        self.assertFalse(_has_command(steps["unit"], required))
+        self.assertTrue(_has_command(steps["other"], required))
 
     def test_wheel_smoke_imports_the_coordinator_and_the_service(self) -> None:
         source = (ROOT / "scripts" / "wheel_smoke.py").read_text(encoding="utf-8")

@@ -166,7 +166,7 @@ Alternatives: leave the old id on the new bytes.
 
 Reason: a source change without a version bump hides the pin change.
 
-## D19. A configured Postgres failure is a failed test, and the wheel is installed clean
+## D22. A configured Postgres failure is a failed test, and the wheel is installed clean
 
 Decision: `tests.test_coordinator` skips Postgres only when `ODSP_POSTGRES_DSN` is unset. A set DSN whose connection or schema init fails the test. The unit workflow also builds a wheel, installs it into a fresh virtualenv with `--no-deps`, and runs `scripts/wheel_smoke.py` with `PYTHONPATH` unset. That smoke loads `pins.json` and `families.json` through `importlib.resources`, and imports the coordinator package and `Coordinator`.
 
