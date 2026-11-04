@@ -66,5 +66,5 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 ### Firm operations
 
 - `firm.operator_decision` — IMPLEMENTED-LOCAL. Evidence: tests/test_stages.py operator.decision grant; a model policy cannot decide. Pilot: `none`.
-- `firm.release` — IMPLEMENTED-LOCAL. Evidence: tests/test_release.py seals the logistics fixture, grades the digest, and writes one activation pointer. Pilot: `none`.
+- `firm.release` — IMPLEMENTED-LOCAL. Evidence: tests/test_release.py seals the logistics fixture with an observation envelope and unresolved uncertainty, grades the digest, and writes one activation pointer. authorizes_equipment is false. Pilot: `none`.
 - `firm.procurement_link` — SPECIFIED. Evidence: docs/PROGRAM_CHARTER.md section 2.10. Pilot: `none`.

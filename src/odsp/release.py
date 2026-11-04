@@ -13,6 +13,7 @@ from typing import Any
 
 from odsp.canonical import digest_of
 from odsp.refusals import (
+    ACTUATION_FORBIDDEN,
     INVALID_ARGUMENT,
     RELEASE_EVIDENCE,
     RELEASE_GRADE,
@@ -27,6 +28,8 @@ SCOPES = frozenset({"movement.logistics", "market.risk", "land.legal"})
 _IGNORED = frozenset({"agent_id", "owner", "principal", "principal_id", "grants", "sealed_by"})
 _MEMBER_ROLES = frozenset({"evidence", "result", "verification"})
 _DECISIONS = frozenset({"resolved", "UNRESOLVED"})
+_ENVELOPE_FIELDS = ("origin", "time", "clock_status", "frame", "calibration", "uncertainty")
+_CLOCK = frozenset({"synchronized", "unspecified", "UNRESOLVED"})
 
 
 def grade_rank(grade: str) -> int:
@@ -57,6 +60,9 @@ def manifest_from_body(body: dict[str, Any], *, actor: str) -> dict[str, Any]:
         "coverage",
         "known_limits",
         "rights",
+        "observation_envelope",
+        "unresolved_uncertainty",
+        "authorizes_equipment",
     }
     if set(supplied) - required - {"predecessor"} or not required <= set(supplied):
         raise Refusal(INVALID_ARGUMENT, "A release manifest is missing a required field.")
@@ -94,6 +100,10 @@ def manifest_from_body(body: dict[str, Any], *, actor: str) -> dict[str, Any]:
     predecessor = supplied.get("predecessor")
     if predecessor is not None:
         predecessor = _digest(predecessor)
+    envelope = _observation_envelope(supplied["observation_envelope"], cleaned_members)
+    unresolved = _unresolved_uncertainty(envelope, supplied["unresolved_uncertainty"])
+    if supplied["authorizes_equipment"] is not False:
+        raise Refusal(ACTUATION_FORBIDDEN, "A release confers no equipment authority.")
     return {
         "schema": "odsp.release_manifest.v1",
         "release_id": supplied["release_id"],
@@ -105,9 +115,40 @@ def manifest_from_body(body: dict[str, Any], *, actor: str) -> dict[str, Any]:
         "coverage": coverage,
         "known_limits": list(supplied["known_limits"]),
         "rights": rights,
+        "observation_envelope": envelope,
+        "unresolved_uncertainty": unresolved,
+        "authorizes_equipment": False,
         "predecessor": predecessor,
         "sealed_by": actor,
     }
+
+
+def _observation_envelope(value: object, members: list[dict[str, str]]) -> dict[str, str]:
+    if not isinstance(value, dict) or set(value) != {"reference", *_ENVELOPE_FIELDS}:
+        raise Refusal(INVALID_ARGUMENT, "An observation envelope needs a member reference and its fields.")
+    reference = _digest(value["reference"])
+    if reference not in {member["digest"] for member in members}:
+        raise Refusal(RELEASE_EVIDENCE, "The observation envelope must reference a release member.")
+    cleaned = {"reference": reference}
+    for field in _ENVELOPE_FIELDS:
+        item = value[field]
+        if not isinstance(item, str) or not item:
+            raise Refusal(INVALID_ARGUMENT, "An observation envelope field is empty.")
+        cleaned[field] = item
+    if cleaned["clock_status"] not in _CLOCK:
+        raise Refusal(INVALID_ARGUMENT, "clock_status must be synchronized, unspecified, or UNRESOLVED.")
+    if cleaned["calibration"] != "UNRESOLVED":
+        _digest(cleaned["calibration"])
+    return cleaned
+
+
+def _unresolved_uncertainty(envelope: dict[str, str], declared: object) -> list[str]:
+    if not isinstance(declared, list) or any(not isinstance(item, str) for item in declared):
+        raise Refusal(INVALID_ARGUMENT, "unresolved_uncertainty must be a list of field names.")
+    actual = [field for field in _ENVELOPE_FIELDS if envelope[field] == "UNRESOLVED"]
+    if sorted(declared) != sorted(actual):
+        raise Refusal(INVALID_ARGUMENT, "unresolved_uncertainty must name the UNRESOLVED envelope fields.")
+    return actual
 
 
 def current_grade(store: Store, digest: str) -> str | None:
@@ -135,7 +176,13 @@ def seal(store: Store, body: dict[str, Any], *, actor: str) -> dict[str, Any]:
         )
         store.put_release(digest=digest, scope=manifest["scope"], manifest=manifest, sealed_by=actor)
         store.put_release_grade(digest=digest, grade="sealed", principal_id=actor, evidence_digest=None)
-    return {"digest": digest, "release_id": manifest["release_id"], "grade": "sealed", "scope": manifest["scope"]}
+    return {
+        "digest": digest,
+        "release_id": manifest["release_id"],
+        "grade": "sealed",
+        "scope": manifest["scope"],
+        "authorizes_equipment": False,
+    }
 
 
 def attest(store: Store, *, digest: str, grade: str, evidence_digest: str | None, actor: str) -> dict[str, Any]:

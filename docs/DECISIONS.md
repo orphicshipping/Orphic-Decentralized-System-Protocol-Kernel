@@ -176,6 +176,16 @@ Reason: a name can be reused. Serving the latest compiled manifest would hide wh
 
 Reversibility: a later change can add response stamps, supersession, and joins without changing the digest rule.
 
+## D20. A release carries the observation envelope and no equipment authority
+
+Decision: the release manifest includes `observation_envelope`. That object references one member digest and records origin, time, clock status, frame, calibration, and uncertainty. `unresolved_uncertainty` names exactly the envelope fields whose value is `UNRESOLVED`. `authorizes_equipment` is false. A payload that sets it true is refused. Changing any envelope field changes the digest.
+
+Alternatives: seal a release that only names member digests; or let a release set equipment authority.
+
+Reason: a digest that omits unresolved uncertainty hides the limits of the observations it serves. A release is not a grant to operate equipment.
+
+Reversibility: a later read can stamp this same manifest. The equipment flag stays false.
+
 ## D16. Bubblewrap is an optional argv, not the instrument sandbox
 
 Decision: `ProcessPolicy` can build a `bwrap --unshare-all` argument list. `resolve` still reports `sandbox: pivot_root`. If `bwrap` is absent, bubblewrap mode raises `bubblewrap_missing`.

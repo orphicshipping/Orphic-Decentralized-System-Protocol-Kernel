@@ -10,7 +10,15 @@ from odsp.capability_map import load_families
 from odsp.instruments.logistics_records import read_records
 from odsp.operator import main
 from odsp.policy import PolicyError, load_policy
-from odsp.refusals import CLOSED_SURFACE, RELEASE_EVIDENCE, RELEASE_GRADE, RELEASE_UNSEALED, RELEASE_VERIFIER, Refusal
+from odsp.refusals import (
+    ACTUATION_FORBIDDEN,
+    CLOSED_SURFACE,
+    RELEASE_EVIDENCE,
+    RELEASE_GRADE,
+    RELEASE_UNSEALED,
+    RELEASE_VERIFIER,
+    Refusal,
+)
 from odsp.release import activate, attest, current_grade, manifest_from_body, seal
 from odsp.surface import TOOLS
 from tests.support import OdspTest, write_policy
@@ -45,6 +53,17 @@ def _body(member: str, *, limits: list[str] | None = None) -> dict:
         "coverage": {"statement": "one fixture catalog", "gaps": ["live feeds"]},
         "known_limits": ["fixture only"] if limits is None else limits,
         "rights": {"redistribution": "forbidden", "bounds": "internal"},
+        "observation_envelope": {
+            "reference": member,
+            "origin": "fixture-catalog",
+            "time": "2026-11-04T00:00:00Z",
+            "clock_status": "UNRESOLVED",
+            "frame": "UNRESOLVED",
+            "calibration": "UNRESOLVED",
+            "uncertainty": "UNRESOLVED",
+        },
+        "unresolved_uncertainty": ["calibration", "clock_status", "frame", "uncertainty"],
+        "authorizes_equipment": False,
         "agent_id": "model.should.be.ignored",
         "owner": "payload.owner",
     }
@@ -71,6 +90,9 @@ class ReleaseManifestTest(OdspTest):
         self.assertNotIn("agent_id", manifest)
         self.assertNotIn("owner", manifest)
         self.assertEqual(manifest["identity_decisions"][0]["value"], "UNRESOLVED")
+        self.assertEqual(manifest["observation_envelope"]["reference"], member)
+        self.assertEqual(manifest["unresolved_uncertainty"], ["clock_status", "frame", "calibration", "uncertainty"])
+        self.assertFalse(manifest["authorizes_equipment"])
         first = seal(world.store, _body(member), actor="operator.release")
         second = seal(world.store, _body(member, limits=["fixture only", "no live feed"]), actor="operator.release")
         self.assertNotEqual(first["digest"], second["digest"])
@@ -307,6 +329,41 @@ class ReleaseManifestTest(OdspTest):
         )
         self.assertEqual(denied_activate, 2)
         self.assertIsNone(world.store.active_release("movement.logistics"))
+
+    def test_the_envelope_is_required_and_a_release_confers_no_equipment_authority(self) -> None:
+        member, world = self._member()
+        sealed = seal(world.store, _body(member), actor="operator.release")
+        self.assertFalse(sealed["authorizes_equipment"])
+        stored = world.store.get_release(sealed["digest"])
+        assert stored is not None
+        self.assertFalse(stored["manifest"]["authorizes_equipment"])
+        self.assertNotIn("authorizes_execution", stored["manifest"])
+        changed = _body(member)
+        changed["observation_envelope"]["uncertainty"] = "stated in the fixture"
+        changed["unresolved_uncertainty"] = ["calibration", "clock_status", "frame"]
+        other = seal(world.store, changed, actor="operator.release")
+        self.assertNotEqual(sealed["digest"], other["digest"])
+        missing = _body(member)
+        missing["observation_envelope"]["reference"] = "sha256:" + "ef" * 32
+        with self.assertRaises(Refusal) as unreferenced:
+            seal(world.store, missing, actor="operator.release")
+        self.assertEqual(unreferenced.exception.code, RELEASE_EVIDENCE)
+        self.assertEqual(unreferenced.exception.message, "The observation envelope must reference a release member.")
+        armed = _body(member)
+        armed["authorizes_equipment"] = True
+        with self.assertRaises(Refusal) as equipment:
+            seal(world.store, armed, actor="operator.release")
+        self.assertEqual(equipment.exception.code, ACTUATION_FORBIDDEN)
+        omitted = _body(member)
+        del omitted["unresolved_uncertainty"]
+        with self.assertRaises(Refusal) as unnamed:
+            manifest_from_body(omitted, actor="operator.release")
+        self.assertEqual(unnamed.exception.message, "A release manifest is missing a required field.")
+        wrong = _body(member)
+        wrong["unresolved_uncertainty"] = ["clock_status"]
+        with self.assertRaises(Refusal) as mismatch:
+            manifest_from_body(wrong, actor="operator.release")
+        self.assertEqual(mismatch.exception.message, "unresolved_uncertainty must name the UNRESOLVED envelope fields.")
 
     def test_the_model_surface_cannot_seal(self) -> None:
         world = self.world(grants=["capabilities.list"])

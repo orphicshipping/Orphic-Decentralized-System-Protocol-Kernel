@@ -134,7 +134,7 @@ The evidence root and the launch policy stay outside the model. `deploy/example-
 
 ## Release
 
-A release sits at the decision end of the stage chain. It names content-addressed evidence and results that are already retained. It does not create source truth. The manifest records scope, member digests, schema and identity decisions (`resolved` or `UNRESOLVED`), lineage, coverage, known limits, redistribution bounds, the predecessor digest, and the sealing principal. `digest_of` is one sha256 over that canonical manifest. Any field change changes the digest. Grades `sealed` < `attested` < `independently_verified` are rows on the digest, not on the release name. `independently_verified` requires a verification stage from a principal other than the sealer. One activation pointer per scope is what a later read will serve. Seal, attest, and activate are operator commands with separate grants, audited in the hash-chained journal. The model surface has no seal, attest, or activate tool.
+A release sits at the decision end of the stage chain. It names content-addressed evidence and results that are already retained. It does not create source truth. The manifest records scope, member digests, schema and identity decisions (`resolved` or `UNRESOLVED`), an observation envelope (a reference to a member plus origin, time, clock status, frame, calibration, and uncertainty), the list of unresolved uncertainty fields, lineage, coverage, known limits, redistribution bounds, the predecessor digest, and the sealing principal. `authorizes_equipment` is false. A release confers no equipment authority. `digest_of` is one sha256 over that canonical manifest. Any field change changes the digest. Grades `sealed` < `attested` < `independently_verified` are rows on the digest, not on the release name. `independently_verified` requires a verification stage from a principal other than the sealer. One activation pointer per scope is what a later read will serve. Seal, attest, and activate are operator commands with separate grants, audited in the hash-chained journal. The model surface has no seal, attest, or activate tool.
 
 Scopes are `movement.logistics`, `market.risk`, and `land.legal`. The first fixture member is a retained `logistics.operational_records` result from an inline catalog. No live endpoint is opened. Release rows live in the evidence store. The coordinator Postgres path is unchanged and stays skipped without `ODSP_POSTGRES_DSN`.
 
@@ -147,7 +147,7 @@ Scopes are `movement.logistics`, `market.risk`, and `land.legal`. The first fixt
 | J3 GaugeLink | Recorded journal and simulator. A live device is BLOCKED. |
 | J4 Cross-domain held projection | The example material substitution stays held. An authorized join between releases is a later change. |
 | J5 Operator panel | Read-only map, graph, and timeline. The page does not resolve reviews. |
-| Release seal, grade, and activation | `tests/test_release.py` seals the logistics fixture, records grades on the digest, and writes one activation pointer per scope. Retrieval stamps, supersession, and joins are later changes. |
+| Release seal, grade, and activation | `tests/test_release.py` seals the logistics fixture, records the observation envelope and unresolved uncertainty, grades the digest, and writes one activation pointer per scope. `authorizes_equipment` is false. Retrieval stamps, supersession, and joins are later changes. |
 
 ## Owner decisions and steps
 

@@ -219,7 +219,7 @@
         {
           "id": "firm.release",
           "status": "IMPLEMENTED-LOCAL",
-          "evidence": "tests/test_release.py seals the logistics fixture, grades the digest, and writes one activation pointer",
+          "evidence": "tests/test_release.py seals the logistics fixture with an observation envelope; authorizes_equipment is false",
           "pilot_source": null
         },
         {
