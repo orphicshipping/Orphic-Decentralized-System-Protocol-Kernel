@@ -1,4 +1,4 @@
-# Orphic-Decentralized-System-Protocol-1
+# Orphic-Decentralized-System-Protocol-Kernel
 
 Internal ODSP kernel for the firm's own models. The only client is MCP, behind a principal that is bound when the process starts. The model can inspect retained captures, propose a plan, run an admitted plan, and request review. It cannot write canonical evidence or actuate equipment.
 
