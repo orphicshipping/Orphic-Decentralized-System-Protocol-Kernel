@@ -115,6 +115,26 @@
       "models": [],
       "flagged": true,
       "note": "FLAGGED gap instrument. The pilot has no LiDAR module. Bounds and count of a retained point list."
+    },
+    {
+      "id": "geo.scene_control@1.0.0",
+      "name": "geo.scene_control",
+      "version": "1.0.0",
+      "source": "src/odsp/instruments/scene_control.py",
+      "source_sha256": "7f232faefd6c7bc6f0789e39ea05b4626b84f1ff440bd63d2754e093c7b395d6",
+      "canonical_sha256": "cc05dc27bdc5e243e60a5303fa4c889c73644316dc0ef0c3e1c17063e9f38230",
+      "entry": "scene_control.py",
+      "needs_pyproj": false,
+      "evidence_count": 2,
+      "input_schema": "odsp.capture.v1",
+      "capture_type": "geo.raster",
+      "capture_types": [
+        "geo.raster",
+        "geo.gnss_rtk"
+      ],
+      "models": [],
+      "flagged": true,
+      "note": "FLAGGED cross-domain example. Binds a retained raster and a retained GNSS capture. Does not fuse or actuate."
     }
   ]
 }

@@ -89,3 +89,13 @@ Alternatives: pip-install those runtimes and hope the pins resolve; or port the 
 Reason: this environment has no qualified Cantera, HOOMD, or Julia 1.10.12 install, and the mandate says to mark the runtime BLOCKED rather than pretend it ran. The request bounds are in the mirrored module. Prerequisite: install those runtimes at the pilot pins and re-run their qualification.
 
 Reversibility: an adapter can be added behind the same request check.
+
+## D10. Cross-domain plans bind ordered retained captures
+
+Decision: a pin may list `capture_types` in evidence order. `geo.scene_control@1.0.0` requires a raster then a GNSS capture. It does not fuse them. A reversed pair or a missing instrument grant is refused.
+
+Alternatives: allow any multiset of types; or keep one capture type per instrument.
+
+Reason: the mandate allows a cross-domain plan only when every input is retained and every instrument is granted. Order makes the binding testable.
+
+Reversibility: drop `capture_types` and the example instrument.

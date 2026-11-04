@@ -16,6 +16,7 @@ from odsp.instruments.band_index import INSTRUMENT_ID as BAND_ID
 from odsp.instruments.cloud_qa import INSTRUMENT_ID as CLOUD_ID
 from odsp.instruments.control_reconcile import INSTRUMENT_ID as RECONCILE_ID
 from odsp.instruments.epoch_change import INSTRUMENT_ID as EPOCH_ID
+from odsp.instruments.scene_control import INSTRUMENT_ID as SCENE_ID
 from odsp.instruments.covariance import (
     CAPTURE_TYPE,
     INSTRUMENT_ID as COVARIANCE_ID,
@@ -237,8 +238,9 @@ class Facade:
             raise Refusal(BINDING_REJECTED, "The instrument bindings do not match the pin.")
         bound_ids = [self._digest(item) for item in evidence_ids]
         parameters = self._parameters(instrument_id, arguments.get("parameters"))
-        for evidence_id in bound_ids:
-            self._bound_capture(evidence_id, pin.capture_type)
+        for index, evidence_id in enumerate(bound_ids):
+            expected = pin.capture_types[index] if pin.capture_types else pin.capture_type
+            self._bound_capture(evidence_id, expected)
         body = {
             "schema": "odsp.plan.v1",
             "principal_id": self.policy.principal_id,
@@ -316,7 +318,10 @@ class Facade:
         if digest_of(body) != plan_id:
             raise Refusal(DIGEST_MISMATCH, "Stored plan bytes do not match the plan id.")
         pin = pin_index()[body["instrument_id"]]
-        captures = [self._bound_capture(item, pin.capture_type) for item in body["evidence_ids"]]
+        captures = [
+            self._bound_capture(item, pin.capture_types[index] if pin.capture_types else pin.capture_type)
+            for index, item in enumerate(body["evidence_ids"])
+        ]
         canary = self._canary_paths()
         job = self._instrument_job(body, captures)
         prefix = None
@@ -565,6 +570,10 @@ class Facade:
             if parameters != {"qa": "bounds"}:
                 raise Refusal(INVALID_ARGUMENT, "qa is not the pinned cloud check.")
             return {"qa": "bounds"}
+        if instrument_id == SCENE_ID:
+            if parameters != {"bind": "retained"}:
+                raise Refusal(INVALID_ARGUMENT, "bind is not the pinned cross-domain check.")
+            return {"bind": "retained"}
         raise Refusal(MISSING_GRANT, "The bound principal does not hold that instrument.")
 
     def _instrument_job(self, body: dict[str, Any], captures: list[dict[str, Any]]) -> dict[str, Any]:
@@ -576,6 +585,15 @@ class Facade:
                 "control": captures[1],
                 "survey_digest": body["evidence_ids"][0],
                 "control_digest": body["evidence_ids"][1],
+            }
+        if body["instrument_id"] == SCENE_ID:
+            return {
+                "instrument_id": body["instrument_id"],
+                "parameters": body["parameters"],
+                "raster": captures[0],
+                "gnss": captures[1],
+                "raster_digest": body["evidence_ids"][0],
+                "gnss_digest": body["evidence_ids"][1],
             }
         if body["instrument_id"] == EPOCH_ID:
             return {
@@ -629,7 +647,7 @@ class Facade:
             return self._accept_reproject(produced, body, captures[0])
         if body["instrument_id"] == RECONCILE_ID:
             return self._accept_reconcile(produced, body, captures)
-        if body["instrument_id"] in {EPOCH_ID, BAND_ID, CLOUD_ID}:
+        if body["instrument_id"] in {EPOCH_ID, BAND_ID, CLOUD_ID, SCENE_ID}:
             if produced.get("instrument_id") != body["instrument_id"] or produced.get("needs_review") is not True:
                 raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
             return produced
