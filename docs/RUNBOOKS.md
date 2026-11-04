@@ -26,7 +26,7 @@ These steps are operator actions. They do not admit evidence, actuate equipment,
 1. Take `Coordinator.checkpoint()` before maintenance.
 2. After a crash, open a new store and `restore` the checkpoint.
 3. Confirm `verify_chain()` equals `chain_head` and the checkpoint digest matches.
-4. Resume an intent that has no receipt with `resume`. Do not submit a second execution for the same idempotency key.
+4. Resume an intent that has no receipt with `resume`. The operation and arguments must digest to the stored request. A different operation or different arguments is refused and writes nothing. The same arguments in another key order still match. Do not submit a second execution for the same idempotency key. A failed worker is not resumed into a second receipt.
 5. Hosted failover and PlanetScale are specified only. Do not provision them from this runbook.
 
 ## Seccomp

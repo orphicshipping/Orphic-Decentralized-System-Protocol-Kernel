@@ -36,6 +36,11 @@ def _digest(value: Any) -> str:
     return "sha256:" + hashlib.sha256(_canonical(value)).hexdigest()
 
 
+def _request_digest(operation: str, arguments: dict[str, Any]) -> str:
+    """Same binding submit stores and resume must match. Key order does not matter."""
+    return _digest({"operation": operation, "arguments": arguments})
+
+
 def _refused(code: str) -> dict[str, Any]:
     return {"status": "refused", "code": code, "authorizes_execution": False}
 
@@ -100,12 +105,13 @@ class Coordinator:
         return loads(row[0])
 
     def submit(self, operation: str, arguments: dict[str, Any], idempotency_key: str) -> dict[str, Any]:
-        digest = _digest({"operation": operation, "arguments": arguments})
+        digest = _request_digest(operation, arguments)
         self.backend.begin_immediate()
         existing = self.read_job(idempotency_key)
         if existing is not None:
             self.backend.commit()
             if existing["request_digest"] != digest:
+                # ValueError, not the resume envelope. See D21.
                 raise ValueError("idempotency_key_conflict")
             replay = dict(existing)
             replay["replayed"] = True
@@ -265,7 +271,18 @@ class Coordinator:
 
     def resume(self, idempotency_key: str, operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Continue a job whose intent committed and whose receipt did not."""
-        existing = self.read_job(idempotency_key)
+        digest = _request_digest(operation, arguments)
+        cursor = self.backend.execute(
+            "SELECT request_digest, body FROM jobs WHERE idempotency_key = ?",
+            (idempotency_key,),
+        )
+        stored = cursor.fetchone()
+        if stored is None:
+            return self.submit(operation, arguments, idempotency_key)
+        if stored[0] != digest:
+            # Refusal envelope, not submit's ValueError. See D21. Nothing is written.
+            return _refused("idempotency_key_conflict")
+        existing = loads(stored[1])
         if existing is None:
             return self.submit(operation, arguments, idempotency_key)
         if existing.get("status") == "running" and "receipt" in existing:
