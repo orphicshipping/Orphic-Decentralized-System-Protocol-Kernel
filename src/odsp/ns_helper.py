@@ -71,10 +71,15 @@ _PYPROJ_SYSTEM_LIBS = (
 _BIND_LIBS = (
     "/lib/x86_64-linux-gnu/libc.so.6",
     "/lib/x86_64-linux-gnu/libm.so.6",
+    "/lib/x86_64-linux-gnu/libpthread.so.0",
+    "/lib/x86_64-linux-gnu/libdl.so.2",
+    "/lib/x86_64-linux-gnu/libutil.so.1",
+    "/lib/x86_64-linux-gnu/librt.so.1",
     "/lib/x86_64-linux-gnu/libz.so.1",
     "/lib/x86_64-linux-gnu/libexpat.so.1",
     "/lib/x86_64-linux-gnu/libcrypto.so.3",
     "/lib64/ld-linux-x86-64.so.2",
+    "/dev/urandom",
 )
 _SCRUBBED = {
     "PATH": "/usr/bin:/bin",
@@ -83,6 +88,7 @@ _SCRUBBED = {
     "PYTHONNOUSERSITE": "1",
     "PYTHONDONTWRITEBYTECODE": "1",
     "PYTHONSAFEPATH": "1",
+    "PYTHONHASHSEED": "0",
     "PYTHONPATH": "/app",
     "HOME": "/tmp",
     "TMPDIR": "/tmp",

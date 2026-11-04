@@ -9,6 +9,7 @@ import os
 import signal
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,18 @@ from odsp.refusals import ISOLATION_UNAVAILABLE, Refusal
 _HELPER = Path(__file__).resolve().with_name("ns_helper.py")
 _UNSHARE = "/usr/bin/unshare"
 _PYTHON = "/usr/bin/python3"
+
+
+def _helper_python() -> str:
+    """The helper must be the same interpreter the suite is running.
+
+    A 3.13 job installs a 3.13 pyproj wheel. Launching the helper with
+    /usr/bin/python3 would sandbox 3.12 and fail to load that wheel.
+    """
+    candidate = os.path.realpath(sys.executable)
+    if os.path.isfile(candidate) and not os.path.islink(candidate):
+        return candidate
+    return _PYTHON
 _PARENT_ENV = {
     "PATH": "/usr/bin:/bin",
     "LANG": "C.UTF-8",
@@ -34,12 +47,13 @@ _ALLOWED_CHILD_ENV = frozenset(
         "PYTHONNOUSERSITE",
         "PYTHONDONTWRITEBYTECODE",
         "PYTHONSAFEPATH",
+        "PYTHONHASHSEED",
         "PYTHONPATH",
         "HOME",
         "TMPDIR",
     }
 )
-_ROOT_ENTRIES = frozenset({"usr", "lib", "lib64", "tmp", "proc", "app"})
+_ROOT_ENTRIES = frozenset({"usr", "lib", "lib64", "tmp", "proc", "app", "dev"})
 _ZERO_CAP = "0000000000000000"
 # Wall-clock ceilings. The 5s CPU rlimit does not bound these.
 PROBE_TIMEOUT_SECONDS = 20
@@ -183,7 +197,10 @@ def _report_ok(report: dict[str, Any]) -> bool:
         return False
     if report.get("visible"):
         return False
-    if set(report.get("root_entries") or []) - _ROOT_ENTRIES:
+    allowed_root = set(_ROOT_ENTRIES)
+    interpreter_top = Path(os.path.realpath(sys.executable)).parts[1]
+    allowed_root.add(interpreter_top)
+    if set(report.get("root_entries") or []) - allowed_root:
         return False
     if report.get("usr_writable") is not False:
         return False
@@ -216,7 +233,7 @@ def _spawn(
     timeout: int,
     pyproj_prefix: str | None = None,
 ) -> dict[str, Any]:
-    if not os.path.isfile(_UNSHARE) or not os.path.isfile(_PYTHON) or not _HELPER.is_file():
+    if not os.path.isfile(_UNSHARE) or not os.path.isfile(_helper_python()) or not _HELPER.is_file():
         raise Refusal(ISOLATION_UNAVAILABLE, "Companion isolation is unavailable.")
     root = tempfile.mkdtemp(prefix="odsp-ns-", dir="/tmp")
     payload = json.dumps(
@@ -235,7 +252,7 @@ def _spawn(
                 "--kill-child",
                 "--net",
                 "--mount-proc",
-                _PYTHON,
+                _helper_python(),
                 "-I",
                 "-B",
                 str(_HELPER),

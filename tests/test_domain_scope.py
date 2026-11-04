@@ -13,7 +13,7 @@ from tests.support import CAPTURE, REPO, OdspTest
 
 class DomainScopeTest(OdspTest):
     def test_finance_and_trade_are_not_retained(self) -> None:
-        world = self.world(grants=["capabilities.list"])
+        world = self.world("operator.retain", grants=["operator.retain"])
         for capture_type in ("finance.tick", "trade.order"):
             with self.assertRaises(Exception) as caught:
                 world.store.retain_observation(
