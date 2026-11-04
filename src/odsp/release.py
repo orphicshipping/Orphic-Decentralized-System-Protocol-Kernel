@@ -420,6 +420,14 @@ def _notify_holders(store: Store, *, actor: str, digests: set[str], successor: s
                 store.mark_release_sessions_stale(row["digest"], successor, commit=False)
 
 
+def _unchanged_pointer(store: Store, scope: str, digest: str) -> dict[str, Any]:
+    """The pointer and its closed status must still be what the caller checked."""
+    again = store.active_release(scope)
+    if again is None or again["digest"] != digest or store.release_closed(digest) is not None:
+        raise Refusal(RELEASE_ACTIVE, "The active release changed before the write.")
+    return again
+
+
 def supersede(store: Store, *, scope: str, digest: str, actor: str) -> dict[str, Any]:
     current = store.active_release(scope)
     if current is None:
@@ -437,12 +445,13 @@ def supersede(store: Store, *, scope: str, digest: str, actor: str) -> dict[str,
     digests = affected_digests(previous["manifest"], current["digest"])
 
     def change() -> dict[str, Any]:
+        again = _unchanged_pointer(store, scope, current["digest"])
         _notify_holders(store, actor=actor, digests=digests, successor=digest, kind="supersede")
         store.mark_release_closed(current["digest"], "superseded", commit=False)
         activated_at = store.activate_release(
             scope=scope,
             digest=digest,
-            minimum_grade=current["minimum_grade"],
+            minimum_grade=again["minimum_grade"],
             commit=False,
         )
         return {
@@ -474,6 +483,7 @@ def recall(store: Store, *, scope: str, actor: str) -> dict[str, Any]:
     digests = affected_digests(record["manifest"], current["digest"])
 
     def change() -> dict[str, Any]:
+        _unchanged_pointer(store, scope, current["digest"])
         _notify_holders(store, actor=actor, digests=digests, successor=None, kind="recall")
         store.mark_release_closed(current["digest"], "recalled", commit=False)
         store.clear_activation(scope, commit=False)
