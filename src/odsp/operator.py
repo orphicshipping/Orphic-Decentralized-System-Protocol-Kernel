@@ -39,11 +39,35 @@ def main(argv: list[str] | None = None) -> int:
     resolve.add_argument("--outcome", required=True, choices=("accepted", "rejected"))
     resolve.add_argument("--note", default="")
 
+    review = sub.add_parser("review")
+    review_sub = review.add_subparsers(dest="review_command", required=True)
+    review_resolve = review_sub.add_parser("resolve")
+    review_resolve.add_argument("--policy", required=True)
+    review_resolve.add_argument("--evidence-root", required=True)
+    review_resolve.add_argument("--review-id", required=True)
+    review_resolve.add_argument("--outcome", required=True, choices=("accepted", "rejected"))
+    review_resolve.add_argument("--note", default="")
+
     audit = sub.add_parser("audit")
     audit.add_argument("--policy", required=True)
     audit.add_argument("--evidence-root", required=True)
 
     transport = sub.add_parser("transport-status")
+
+    recover = sub.add_parser("recover")
+    recover.add_argument("--policy", required=True)
+    recover.add_argument("--evidence-root", required=True)
+    recover.add_argument("--attempt-key", required=True)
+
+    checkpoint = sub.add_parser("checkpoint")
+    checkpoint.add_argument("--policy", required=True)
+    checkpoint.add_argument("--evidence-root", required=True)
+    checkpoint.add_argument("--output", required=True)
+
+    review_view = sub.add_parser("review-view")
+    review_view.add_argument("--policy", required=True)
+    review_view.add_argument("--evidence-root", required=True)
+    review_view.add_argument("--output", required=True)
 
     args = parser.parse_args(argv)
     if args.command == "transport-status":
@@ -76,10 +100,35 @@ def main(argv: list[str] | None = None) -> int:
             json.dump({"evidence_id": receipt["digest"], "kind": "observation"}, sys.stdout)
             sys.stdout.write("\n")
             return 0
-        if args.command == "review-resolve":
+        if args.command in {"review-resolve", "review"}:
+            if args.command == "review" and args.review_command != "resolve":
+                raise Refusal("invalid_argument", "review resolve is the operator path")
             facade = Facade(policy, store)
             receipt = facade.resolve_review(args.review_id, args.outcome, args.note)
             json.dump({"review_id": receipt["review_id"], "status": receipt["status"]}, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "recover":
+            receipt = store.hold_for_recovery(args.attempt_key)
+            json.dump(receipt, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "checkpoint":
+            digest = store.write_checkpoint(Path(args.output))
+            json.dump({"checkpoint_digest": digest}, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "review-view":
+            rows = store._db.execute("SELECT review_id, status, subject_digest FROM reviews").fetchall()
+            lines = [
+                "<!DOCTYPE html><html><head><title>ODSP reviews</title></head><body>",
+                "<h1>Held reviews</h1><p>Resolution is the operator CLI only.</p><ul>",
+            ]
+            for row in rows:
+                lines.append(f"<li>{row['review_id']} {row['status']} {row['subject_digest']}</li>")
+            lines.append("</ul></body></html>")
+            Path(args.output).write_text("".join(lines), encoding="utf-8")
+            json.dump({"reviews": len(rows)}, sys.stdout)
             sys.stdout.write("\n")
             return 0
         if args.command == "audit":

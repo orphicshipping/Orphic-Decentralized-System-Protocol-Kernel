@@ -1,0 +1,22 @@
+# Operator
+
+Operator commands are not MCP tools. The model facade must not be able to read the operator policy.
+
+## Dedicated uid
+
+Run `admit`, `retain`, `review-resolve`, `recover`, `checkpoint`, and `review-view` as a user that the model uid cannot read. This environment has not been given a second uid, so the split is BLOCKED. Prerequisite: an operator account whose home and policy file are mode `0700` and not readable by the facade uid.
+
+```sh
+python3 -m odsp.operator admit --policy OPERATOR_POLICY --evidence-root ROOT \
+  --plan-id sha256:... --digest sha256:...
+python3 -m odsp.operator recover --policy OPERATOR_POLICY --evidence-root ROOT \
+  --attempt-key ATTEMPT
+python3 -m odsp.operator checkpoint --policy OPERATOR_POLICY --evidence-root ROOT \
+  --output checkpoint.tar
+python3 -m odsp.operator review-view --policy OPERATOR_POLICY --evidence-root ROOT \
+  --output reviews.html
+```
+
+`review-view` is a static localhost file. It has no resolve control. Resolution stays on `review-resolve`.
+
+A claimed run marked `recovery_hold` is not resumed by `run_submit`.

@@ -23,7 +23,16 @@ from odsp.audit_chain import GENESIS, AuditChainError, link_event, verify_lines
 from odsp.canonical import canonical_bytes, sha256_digest
 from odsp.isolation import INSTRUMENT_TIMEOUT_SECONDS, PROBE_TIMEOUT_SECONDS
 from odsp.records import validate_observation
-from odsp.refusals import ATTEMPT_CONFLICT, ATTEMPT_LIMIT, DIGEST_MISMATCH, INVALID_ARGUMENT, NOT_FOUND, Refusal, STORE_UNSAFE
+from odsp.refusals import (
+    ATTEMPT_CONFLICT,
+    ATTEMPT_LIMIT,
+    DIGEST_MISMATCH,
+    INVALID_ARGUMENT,
+    NOT_FOUND,
+    RECOVERY_HOLD,
+    Refusal,
+    STORE_UNSAFE,
+)
 
 _DIGEST = __import__("re").compile(r"^sha256:([0-9a-f]{64})$")
 MAX_ATTEMPTS_PER_PLAN = 8
@@ -458,6 +467,9 @@ class Store:
                 if row["status"] in {"succeeded", "failed"}:
                     self._db.rollback()
                     return ("replay", None)
+                if row["status"] == "recovery_hold":
+                    self._db.rollback()
+                    raise Refusal(RECOVERY_HOLD, "That run is held for operator recovery.")
                 try:
                     detail = json.loads(row["detail"])
                 except json.JSONDecodeError:
@@ -859,6 +871,52 @@ class Store:
             if tmp.is_symlink() or not tmp.is_file():
                 continue
             tmp.unlink()
+
+    def hold_for_recovery(self, attempt_key: str) -> dict[str, Any]:
+        """Freeze a claimed run. The next submit must not resume it."""
+        with self._lock:
+            row = self._db.execute("SELECT status FROM runs WHERE attempt_key = ?", (attempt_key,)).fetchone()
+            if row is None:
+                raise Refusal(NOT_FOUND, "No run is stored under that attempt key.")
+            if row["status"] != "claimed":
+                raise Refusal(RECOVERY_HOLD, "Only a claimed run can be held for recovery.")
+            self._db.execute(
+                "UPDATE runs SET status = 'recovery_hold' WHERE attempt_key = ? AND status = 'claimed'",
+                (attempt_key,),
+            )
+            self._db.commit()
+        self.audit(
+            principal_id="operator.local",
+            kind="run",
+            tool="operator.recover",
+            code=RECOVERY_HOLD,
+            subject_digest=None,
+            detail={"attempt_key": attempt_key},
+        )
+        return {"attempt_key": attempt_key, "status": "recovery_hold"}
+
+    def write_checkpoint(self, destination: Path) -> str:
+        import tarfile
+
+        destination = Path(destination)
+        with tarfile.open(destination, "w") as archive:
+            for name in ("blobs", "receipts", "journal"):
+                archive.add(self.root / name, arcname=name)
+        return sha256_digest(destination.read_bytes())
+
+    @staticmethod
+    def restore_checkpoint(archive: Path, root: Path) -> "Store":
+        import tarfile
+
+        root = Path(root)
+        root.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(archive, "r") as handle:
+            members = handle.getmembers()
+            for member in members:
+                if member.name.startswith("/") or ".." in Path(member.name).parts:
+                    raise Refusal(STORE_UNSAFE, "Checkpoint member escapes the store.")
+            handle.extractall(root)
+        return Store(root)
 
     def audit_events(self) -> list[dict[str, Any]]:
         rows = self._db.execute(
