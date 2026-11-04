@@ -1,0 +1,68 @@
+# Capability map
+
+Status is the value in `capabilities/families.json`. `capabilities_list` returns that file. It does not promote a status.
+
+## Counts
+
+- IMPLEMENTED-LOCAL: 8
+- OUT-OF-SCOPE: 4
+- QUALIFIED: 6
+- SPECIFIED: 8
+
+## Families
+
+### Data and intelligence
+
+- `data.shape_and_domain_read` — IMPLEMENTED-LOCAL. Evidence: tests/test_w2_ports.py at c26c90d. Pilot: `src/ciw/agent_tools.py`.
+- `data.person_collection` — OUT-OF-SCOPE. Evidence: tests/test_geo.py person-subject refusal. Pilot: `none`.
+
+### Geographic and remote sensing
+
+- `geo.crs_reproject` — QUALIFIED. Evidence: tests/test_geo.py Web Mercator vector at 6b10607. Pilot: `src/ciw/spatial_records.py`.
+- `geo.radiometry` — QUALIFIED. Evidence: tests/test_w3_ports.py Planck 9.924033330070701 at 7faa109. Pilot: `src/net_geomatics/radiometry.py`.
+- `geo.rs_worker` — SPECIFIED. Evidence: tests/test_w3_ports.py contract vector; worker checkout 404. Pilot: `src/ciw/rs_operations.py`.
+
+### Logistics and trade
+
+- `logistics.operational_records` — SPECIFIED. Evidence: docs/PROGRAM_CHARTER.md section 2.3. Pilot: `none`.
+- `logistics.trade_capture` — OUT-OF-SCOPE. Evidence: tests/test_domain_scope.py domain_forbidden. Pilot: `none`.
+
+### Physical systems and metrology
+
+- `physical.dcc_inspection` — IMPLEMENTED-LOCAL. Evidence: tests/test_w4_ports.py DCC 3.3.0 at 661f0dd. Pilot: `src/ciw/calibration_inspection.py`.
+- `physical.drift` — IMPLEMENTED-LOCAL. Evidence: tests/test_w4_ports.py slope 2.0. Pilot: `none`.
+- `physical.live_instrument` — SPECIFIED. Evidence: docs/PROGRAM_CHARTER.md J3; no authorized device. Pilot: `none`.
+
+### Engineering and design
+
+- `engineering.clearance_inspection` — IMPLEMENTED-LOCAL. Evidence: tests/test_w4_ports.py inspection.json. Pilot: `src/ciw/metrology_clearance.py`.
+- `engineering.native_design_execution` — SPECIFIED. Evidence: RCI clone 404 recorded in src/odsp/identified_design.py. Pilot: `src/ciw/identified_design.py`.
+
+### Control and automation
+
+- `control.proposal` — IMPLEMENTED-LOCAL. Evidence: plan_create refuses actuation; tests/test_refusals.py. Pilot: `none`.
+- `control.opcua_sensorthings` — SPECIFIED. Evidence: docs/PROGRAM_CHARTER.md section 2.6; no named device. Pilot: `none`.
+
+### Materials and molecular
+
+- `materials.thermochemical_benchmark` — QUALIFIED. Evidence: tests/test_w5_ports.py materials-thermochemistry.json at 2ae73f1. Pilot: `src/ciw/thermochemical_benchmark.py`.
+- `materials.cantera_import` — QUALIFIED. Evidence: tests/fixtures/runtime-qualification.json cantera 3.2.0. Pilot: `src/ciw/native-interop-runtimes.json`.
+- `materials.julia_import` — QUALIFIED. Evidence: tests/fixtures/runtime-qualification.json julia 1.10.12. Pilot: `src/ciw/native-interop-runtimes.json`.
+- `materials.hoomd` — SPECIFIED. Evidence: tests/fixtures/runtime-qualification.json no matching distribution for hoomd==7.2.0. Pilot: `src/ciw/hoomd_contract.py`.
+- `materials.polymer` — OUT-OF-SCOPE. Evidence: owner set Bespoke Polymer aside. Pilot: `none`.
+
+### Mathematics, inference and optimization
+
+- `math.covariance_propagation` — QUALIFIED. Evidence: tests/test_e2e.py identity model. Pilot: `src/ciw/covariance_artifact checks`.
+- `math.free_energy_reference` — IMPLEMENTED-LOCAL. Evidence: tests/test_w5_ports.py Joseph mean 0.5. Pilot: `src/ciw/free_energy_math.py`.
+
+### Software and computation
+
+- `software.pivot_root_sandbox` — IMPLEMENTED-LOCAL. Evidence: tests/test_e2e.py isolated instrument. Pilot: `src/ciw/process_policy.py`.
+- `software.seccomp` — SPECIFIED. Evidence: docs/SECCOMP_DRAFT.txt unapplied. Pilot: `none`.
+- `software.generic_shell` — OUT-OF-SCOPE. Evidence: closed MCP surface; tests/test_refusals.py. Pilot: `none`.
+
+### Firm operations
+
+- `firm.operator_decision` — IMPLEMENTED-LOCAL. Evidence: tests/test_stages.py operator-only decision. Pilot: `none`.
+- `firm.procurement_link` — SPECIFIED. Evidence: docs/PROGRAM_CHARTER.md section 2.10. Pilot: `none`.
