@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from odsp.audit_chain import GENESIS, AuditChainError, link_event, verify_lines
 from odsp.canonical import canonical_bytes, sha256_digest
 from odsp.isolation import INSTRUMENT_TIMEOUT_SECONDS, PROBE_TIMEOUT_SECONDS
 from odsp.records import validate_observation
@@ -125,6 +126,7 @@ class Store:
             os.chmod(path, 0o700)
         self._sweep_partial_blobs()
         self.jsonl_path = self.root / "journal" / "audit.jsonl"
+        self.anchor_path = self.root / "journal" / "anchor.json"
         self.db_path = self.root / "journal" / "audit.sqlite"
         self._lock = threading.RLock()
         self._cv = threading.Condition(self._lock)
@@ -611,6 +613,7 @@ class Store:
         ts = _now()
         encoded = canonical_bytes(detail).decode("ascii")
         offset: int | None = None
+        prior_anchor: bytes | None = None
         with self._lock:
             try:
                 self._db.execute("BEGIN IMMEDIATE")
@@ -622,22 +625,30 @@ class Store:
                     (ts, principal_id, kind, tool, code, subject_digest, encoded),
                 )
                 seq = cursor.lastrowid
-                event = {
-                    "seq": seq,
-                    "ts": ts,
-                    "principal_id": principal_id,
-                    "kind": kind,
-                    "tool": tool,
-                    "code": code,
-                    "subject_digest": subject_digest,
-                    "detail": detail,
-                }
+                previous = self._head_hash()
+                event = link_event(
+                    {
+                        "seq": seq,
+                        "ts": ts,
+                        "principal_id": principal_id,
+                        "kind": kind,
+                        "tool": tool,
+                        "code": code,
+                        "subject_digest": subject_digest,
+                        "detail": detail,
+                    },
+                    previous,
+                )
+                prior_anchor = self._anchor_bytes()
                 offset = self._append_jsonl(event)
+                self._write_anchor(event["record_hash"], int(seq))
                 self._commit_audit()
             except Exception as exc:
                 self._db.rollback()
                 if offset is not None:
                     self._truncate_jsonl(offset)
+                if offset is not None:
+                    self._restore_anchor(prior_anchor)
                 raise JournalError("audit journal write failed") from exc
 
     def _commit_audit(self) -> None:
@@ -688,7 +699,51 @@ class Store:
             event = json.loads(line)
             if event.get("seq") != row["seq"]:
                 return False
-        return True
+        try:
+            head = verify_lines(lines)
+        except (AuditChainError, json.JSONDecodeError, KeyError):
+            return False
+        return head == self._head_hash()
+
+    def _head_hash(self) -> str:
+        if not self.anchor_path.is_file():
+            return GENESIS
+        payload = json.loads(self.anchor_path.read_text(encoding="utf-8"))
+        head = payload.get("head_hash")
+        if not isinstance(head, str):
+            return GENESIS
+        return head
+
+    def _anchor_bytes(self) -> bytes | None:
+        if not self.anchor_path.is_file():
+            return None
+        return self.anchor_path.read_bytes()
+
+    def _write_anchor(self, head_hash: str, sequence: int) -> None:
+        body = canonical_bytes({"schema": "odsp.audit-anchor.v1", "head_hash": head_hash, "sequence": sequence})
+        fd = os.open(self.anchor_path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW, 0o644)
+        try:
+            pending = body
+            while pending:
+                count = os.write(fd, pending)
+                if count <= 0:
+                    raise OSError("anchor write made no progress")
+                pending = pending[count:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _restore_anchor(self, prior: bytes | None) -> None:
+        if prior is None:
+            if self.anchor_path.is_file():
+                self.anchor_path.unlink()
+            return
+        fd = os.open(self.anchor_path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW, 0o644)
+        try:
+            os.write(fd, prior)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     def _publish_blob(self, hex_id: str, body: bytes) -> None:
         """Publish through directory fds opened with O_DIRECTORY|O_NOFOLLOW.

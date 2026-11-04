@@ -1,0 +1,19 @@
+{
+  "schema": "odsp.model_catalog.v1",
+  "protocol": "2025-06-18",
+  "tools": [
+    "capabilities_list",
+    "evidence_list",
+    "evidence_get",
+    "capture_inspect",
+    "artifact_read",
+    "observe",
+    "plan_create",
+    "run_submit",
+    "run_get",
+    "compare",
+    "review_request",
+    "review_status"
+  ],
+  "plan_admit": "operator-only"
+}

@@ -15,7 +15,7 @@ from odsp.wgs84_enu import WGS84_A_M, WGS84_F, coordinates_enu, local_frame_pipe
 from tests.support import CAPTURE, INSTRUMENT, OdspTest
 
 _PILOT = "34361b982537e1d9b9cbf7aad5ed9b99cff3887f"
-_PREFIX = Path("/tmp/pyproj372")
+_PREFIX = Path(os.environ.get("ODSP_PYPROJ_PREFIX", str(Path.home() / ".odsp-pin")))
 
 
 def _position(lon: float = 0, lat: float = 0, height: float = 0) -> dict[str, float]:
@@ -56,18 +56,22 @@ class PilotReferenceTest(OdspTest):
             with self.assertRaises(ValueError):
                 coordinates_enu(_position(), [bad])
         if not (_PREFIX / "pyproj").is_dir():
-            self.fail("pyproj 3.7.2 prefix is not installed")
+            self.fail("pyproj 3.7.2 prefix is not installed at " + str(_PREFIX))
         sys.path.insert(0, str(_PREFIX))
-        from pyproj import Transformer
+        try:
+            from pyproj import Transformer
 
-        pipeline = local_frame_pipeline((0.0, 0.0, 0.0))
-        self.assertIn("+proj=topocentric", pipeline)
-        self.assertIn("+ellps=WGS84", pipeline)
-        transformed = Transformer.from_pipeline(pipeline).transform(90, 0, 0)
-        analytic = result["points"][2]["enu_m"]
-        for got, want in zip(transformed, analytic):
-            self.assertAlmostEqual(got, want, delta=1e-6)
+            pipeline = local_frame_pipeline((0.0, 0.0, 0.0))
+            self.assertIn("+proj=topocentric", pipeline)
+            self.assertIn("+ellps=WGS84", pipeline)
+            transformed = Transformer.from_pipeline(pipeline).transform(90, 0, 0)
+            analytic = result["points"][2]["enu_m"]
+            for got, want in zip(transformed, analytic):
+                self.assertAlmostEqual(got, want, delta=1e-6)
+        finally:
+            sys.path.remove(str(_PREFIX))
         self.assertEqual(_PILOT, "34361b982537e1d9b9cbf7aad5ed9b99cff3887f")
+        self.assertEqual(_PREFIX, Path(os.environ.get("ODSP_PYPROJ_PREFIX", str(Path.home() / ".odsp-pin"))))
 
     def test_pilot_chi_square_vectors(self) -> None:
         """tests/test_fluid_experiment.py:238-241 at the recorded pilot SHA."""
