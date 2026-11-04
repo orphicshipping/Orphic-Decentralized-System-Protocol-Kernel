@@ -4,10 +4,10 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 
 ## Counts
 
-- IMPLEMENTED-LOCAL: 8
+- IMPLEMENTED-LOCAL: 9
 - OUT-OF-SCOPE: 4
 - QUALIFIED: 6
-- SPECIFIED: 8
+- SPECIFIED: 7
 
 ## Families
 
@@ -20,7 +20,7 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 
 - `geo.crs_reproject` — QUALIFIED. Evidence: tests/test_geo.py Web Mercator vector at 6b10607. Pilot: `src/ciw/spatial_records.py`.
 - `geo.radiometry` — QUALIFIED. Evidence: tests/test_w3_ports.py Planck 9.924033330070701 at 7faa109. Pilot: `src/net_geomatics/radiometry.py`.
-- `geo.rs_worker` — SPECIFIED. Evidence: tests/test_w3_ports.py contract vector; worker checkout 404. Pilot: `src/ciw/rs_operations.py`.
+- `geo.rs_worker` — IMPLEMENTED-LOCAL. Evidence: tests/test_external_pins.py synthetic window mean 6/13; COG byte IO not executed. Pilot: `src/ciw/rs_operations.py`.
 
 ### Logistics and trade
 
@@ -36,7 +36,7 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 ### Engineering and design
 
 - `engineering.clearance_inspection` — IMPLEMENTED-LOCAL. Evidence: tests/test_w4_ports.py inspection.json. Pilot: `src/ciw/metrology_clearance.py`.
-- `engineering.native_design_execution` — SPECIFIED. Evidence: RCI clone 404 recorded in src/odsp/identified_design.py. Pilot: `src/ciw/identified_design.py`.
+- `engineering.native_design_execution` — SPECIFIED. Evidence: Notations-Metrology-Adapter@f863bdd is the calibration adapter and has no design executor. Pilot: `src/ciw/identified_design.py`.
 
 ### Control and automation
 

@@ -3,6 +3,33 @@
   "origin": "internal",
   "pilot_repository": "https://github.com/orphicsystems/Orphic-Decentralized-System-Pilot",
   "pilot_commit": "34361b982537e1d9b9cbf7aad5ed9b99cff3887f",
+  "external_repositories": [
+    {
+      "id": "rci",
+      "previous": "atomtrapping/Notations-Metrology-Adapter",
+      "repository": "orphicsystems/Notations-Metrology-Adapter",
+      "revision": "f863bdd69d49224e0cdc871943bbb052e5b0a975",
+      "flagged": true,
+      "note": "FLAGGED pin change. The repository was renamed. The attached mirror at this revision supplies the linear calibration adapter."
+    },
+    {
+      "id": "jspt",
+      "previous": "atomtrapping/Notations-Sensitivity-Testbed",
+      "repository": "orphicsystems/Notations-Sensitivity-Testbed",
+      "revision": "d910f5a1d7f6dd5f2dd87dfca66990f714f97b18",
+      "flagged": true,
+      "note": "FLAGGED pin change. The repository was renamed. The attached mirror at this revision supplies first-order covariance propagation."
+    },
+    {
+      "id": "gsc.rs",
+      "previous": "giasonpooni/Geospatial-Systems-Compiler",
+      "repository": "orphicsystems/Notations-FrameMapper-RunTime",
+      "revision": "056dd42cce3131d772273aa41ad232e79ac3e729",
+      "source_root": "tools/ciw-rs",
+      "flagged": true,
+      "note": "FLAGGED pin change. The repository was renamed. The attached mirror contains tools/ciw-rs only. The local-frame modules are not in that subset."
+    }
+  ],
   "canonical": {
     "source": "src/odsp/canonical.py",
     "sha256": "cc05dc27bdc5e243e60a5303fa4c889c73644316dc0ef0c3e1c17063e9f38230",
@@ -98,7 +125,7 @@
       "capture_type": "geo.raster",
       "models": [],
       "flagged": true,
-      "note": "FLAGGED subset. NDVI only. The GSC raster provider pin 056dd42 is not executed; that worker revision is external."
+      "note": "FLAGGED subset. NDVI formula only. The FrameMapper raster kernel is qualified separately on the synthetic window. This instrument does not open GeoTIFF bytes."
     },
     {
       "id": "geo.cloud_qa@1.0.0",

@@ -150,6 +150,14 @@ Reason: the two workers are different operations. A copied SHA would be a false 
 
 Reversibility: record the SHA when a readable checkout names it.
 
+## D17. The 404 names were renames, and the attached mirrors are the pins
+
+Decision: record flagged pin changes in `pins.json` for `orphicsystems/Notations-Metrology-Adapter` at `f863bdd69d49224e0cdc871943bbb052e5b0a975`, `orphicsystems/Notations-Sensitivity-Testbed` at `d910f5a1d7f6dd5f2dd87dfca66990f714f97b18`, and `orphicsystems/Notations-FrameMapper-RunTime` at `056dd42cce3131d772273aa41ad232e79ac3e729` (`tools/ciw-rs`). The linear calibration and the first-order covariance push are ported and qualified against those mirrors. The NDVI kernel is qualified on the synthetic 4 by 4 window from `tools/ciw-rs/fixture.py` (mean 6/13). GeoTIFF byte IO is not executed. `geo.control_reconcile@1.0.0` still hashes to `c87a19c1c9535abc2cf6917628231c355f1dc6227745d1a8c7e150a179e3594b`, so its version is not bumped. The local-frame worker is not in the attached subset. The tree list names these unread paths: `src/lib/geo.ts`, `src/lib/spatial/engine.types.ts`, `src/lib/spatial/geodesicMedian.ts`, `src/lib/spatial/registry.ts`, `src/lib/spatial/simulated.ts`, `src/lib/spatial/spatial.test.ts`, and `docs/MANUFACTURING_FRAME.md`. No local-frame SHA is invented. The uploaded archives had no `.files.sha256` or `.MANIFEST.sha256` beside them.
+
+Alternatives: keep the old 404 strings; or copy `056dd42` into a local-frame field.
+
+Reason: the mirrors supply calibration, sensitivity, and the RS worker. They do not supply the local-frame bytes.
+
 ## D16. Bubblewrap is an optional argv, not the instrument sandbox
 
 Decision: `ProcessPolicy` can build a `bwrap --unshare-all` argument list. `resolve` still reports `sandbox: pivot_root`. If `bwrap` is absent, bubblewrap mode raises `bubblewrap_missing`.

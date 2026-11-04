@@ -1,16 +1,13 @@
 # Copyright (C) 2026 Orphic Systems
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Calibrated observable declaration. Execution of the RCI adapter is blocked."""
+"""Calibrated observable declaration. The linear conversion is rci_calibration."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
 
-RCI_CLONE_ERROR = (
-    "remote: Repository not found. fatal: repository "
-    "'https://github.com/atomtrapping/Notations-Metrology-Adapter.git/' not found"
-)
+from odsp.rci_calibration import REPOSITORY, REVISION
 
 
 def declare(observable: dict[str, Any]) -> dict[str, Any]:
@@ -26,6 +23,7 @@ def declare(observable: dict[str, Any]) -> dict[str, Any]:
         "schema": "odsp.calibrated_observable.v1",
         **observable,
         "executed_provider": False,
-        "worker_blocked": RCI_CLONE_ERROR,
+        "provider_repository": REPOSITORY,
+        "provider_revision": REVISION,
         "authority": {"state_admission": "not_performed", "actuation": "not_permitted"},
     }

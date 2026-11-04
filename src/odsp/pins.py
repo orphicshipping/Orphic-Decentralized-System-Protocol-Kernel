@@ -63,6 +63,12 @@ def _load_raw() -> dict:
         raise PinError("Pilot commit is not the verified mirror SHA.")
     if raw.get("pilot_repository") != "https://github.com/orphicsystems/Orphic-Decentralized-System-Pilot":
         raise PinError("Pilot repository URL is not the renamed corpus.")
+    renamed = raw.get("external_repositories")
+    if not isinstance(renamed, list) or not renamed:
+        raise PinError("Renamed external repositories are not pinned.")
+    for item in renamed:
+        if item.get("flagged") is not True or not item.get("previous") or not item.get("repository") or not item.get("revision"):
+            raise PinError("An external repository rename is not a flagged pin change.")
     canonical = raw.get("canonical")
     if not isinstance(canonical, dict) or canonical.get("source") != "src/odsp/canonical.py":
         raise PinError("Canonical encoder pin is missing.")

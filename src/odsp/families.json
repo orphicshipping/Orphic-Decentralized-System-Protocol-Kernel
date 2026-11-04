@@ -38,8 +38,8 @@
         },
         {
           "id": "geo.rs_worker",
-          "status": "SPECIFIED",
-          "evidence": "tests/test_w3_ports.py contract vector; worker checkout 404",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_external_pins.py synthetic window mean 6/13; COG byte IO not executed",
           "pilot_source": "src/ciw/rs_operations.py"
         }
       ]
@@ -99,7 +99,7 @@
         {
           "id": "engineering.native_design_execution",
           "status": "SPECIFIED",
-          "evidence": "RCI clone 404 recorded in src/odsp/identified_design.py",
+          "evidence": "Notations-Metrology-Adapter@f863bdd is the calibration adapter and has no design executor",
           "pilot_source": "src/ciw/identified_design.py"
         }
       ]

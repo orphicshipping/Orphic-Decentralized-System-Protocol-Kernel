@@ -17,7 +17,7 @@ class CapabilityMapTest(OdspTest):
         self.assertEqual(by_id["materials.hoomd"], "SPECIFIED")
         self.assertEqual(by_id["data.person_collection"], "OUT-OF-SCOPE")
         self.assertEqual(by_id["software.generic_shell"], "OUT-OF-SCOPE")
-        self.assertEqual(by_id["geo.rs_worker"], "SPECIFIED")
+        self.assertEqual(by_id["geo.rs_worker"], "IMPLEMENTED-LOCAL")
         self.assertIn("QUALIFIED", summary_counts())
         for family in listed["families"]:
             for item in family["capabilities"]:

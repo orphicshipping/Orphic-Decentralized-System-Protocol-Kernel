@@ -12,6 +12,8 @@ import math
 import re
 from hashlib import sha256
 
+from odsp.rci_calibration import MIRROR_LIMIT
+
 SCHEMA = "ciw.metrology-inspection.v1"
 PROFILE = "bim-clearance.v1"
 MAX_BYTES = 48 * 1024
@@ -22,10 +24,6 @@ AUTHORITY = {
     "actuation": "not_permitted",
     "independent_numerical_verification": "not_performed",
 }
-RCI_CLONE_ERROR = (
-    "remote: Repository not found. fatal: repository "
-    "'https://github.com/atomtrapping/Notations-Metrology-Adapter.git/' not found"
-)
 
 
 def keys(value, expected):
@@ -47,7 +45,7 @@ def bytes_ref(raw: bytes) -> str:
 
 
 def execute_worker(*_args, **_kwargs):
-    raise RuntimeError("metrology clearance worker blocked: " + RCI_CLONE_ERROR)
+    raise RuntimeError(MIRROR_LIMIT)
 
 def _text(value):
     if type(value) is not str or not value.strip() or len(value) > 160:
