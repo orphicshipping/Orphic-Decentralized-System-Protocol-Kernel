@@ -5,3 +5,4 @@
 # and ENU ports are the pilot's math without NumPy.
 mcp==2.3.0
 jsonschema==4.26.0
+psycopg2-binary==2.9.10
