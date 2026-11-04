@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import shutil
@@ -16,7 +17,7 @@ import unittest
 from pathlib import Path
 
 from odsp.coordinator.backend import CorruptRecord, PostgresBackend, SqliteBackend
-from odsp.coordinator.service import Crash, Coordinator, _canonical, checkpoint_digest
+from odsp.coordinator.service import RECEIPT_SCHEMA, Crash, Coordinator, _canonical, checkpoint_digest
 from odsp.coordinator.transport import MemoryTransport
 
 ARGUMENTS = {"sample": 1}
@@ -281,6 +282,65 @@ class RestoreIntegrityTest(unittest.TestCase):
             self.assertEqual(restored.checkpoint()["digest"], receipt["digest"])
             self.assertEqual(restored.verify_chain(), receipt["chain_head"])
             restored.close()
+            self.assertEqual(
+                set(receipt),
+                {"schema", "digest", "chain_head"},
+            )
+            self.assertEqual(receipt["schema"], RECEIPT_SCHEMA)
+            self.assertTrue(receipt["digest"].startswith("sha256:") and len(receipt["digest"]) == 71)
+            self.assertEqual(receipt["chain_head"], snapshot["chain_head"])
+
+    def test_a_bad_receipt_schema_or_digest_writes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _source, snapshot, receipt = self._snapshot(root)
+            prior = _sqlite(root / "prior.sqlite")
+            prior.submit("measure", {"kept": True}, "keep-me")
+            before_rows = _table_rows(prior.backend)
+            before_bytes = Path(prior.backend.path).read_bytes()
+            cases = {
+                "schema": {**receipt, "schema": "odsp.other"},
+                "not a receipt": ["not", "a", "receipt"],
+                "missing digest": {key: value for key, value in receipt.items() if key != "digest"},
+                "short digest": {**receipt, "digest": "sha256:abc"},
+                "bare digest": {**receipt, "digest": "ab" * 32},
+            }
+            expected = {
+                "schema": "checkpoint receipt is not operator-held",
+                "not a receipt": "checkpoint receipt is not operator-held",
+                "missing digest": "checkpoint receipt digest is missing",
+                "short digest": "checkpoint receipt digest is missing",
+                "bare digest": "checkpoint receipt digest is missing",
+            }
+            for name, bad in cases.items():
+                with self.subTest(name=name):
+                    with self.assertRaises(ValueError) as caught:
+                        prior.restore(snapshot, bad)
+                    self.assertEqual(str(caught.exception), expected[name])
+                    self.assertEqual(_table_rows(prior.backend), before_rows)
+                    self.assertEqual(Path(prior.backend.path).read_bytes(), before_bytes)
+            prior.close()
+
+    def test_memory_and_postgres_write_no_receipt_file(self) -> None:
+        self.assertNotIn("self.path", inspect.getsource(PostgresBackend.__init__))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            previous = Path.cwd()
+            os.chdir(root)
+            try:
+                memory = Coordinator(SqliteBackend(":memory:"))
+                memory.checkpoint()
+                memory.close()
+
+                class NoPath:
+                    pass
+
+                Coordinator(NoPath())._write_receipt(
+                    {"schema": RECEIPT_SCHEMA, "digest": "sha256:" + "ab" * 32, "chain_head": "head"}
+                )
+                self.assertEqual(list(root.glob("*.receipt.json")), [])
+            finally:
+                os.chdir(previous)
 
     def test_tampering_each_covered_table_writes_nothing(self) -> None:
         fields = {

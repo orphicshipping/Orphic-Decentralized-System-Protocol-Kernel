@@ -258,9 +258,15 @@ class Coordinator:
         return snapshot
 
     def _write_receipt(self, receipt: dict[str, Any]) -> None:
-        """Operator-held receipt beside a SQLite coordinator file. Not part of the snapshot."""
+        """Write the caller-supplied receipt beside a SQLite file.
+
+        The receipt is not a row in the coordinator database. ``restore`` does
+        not read this file; the caller passes the receipt in. A backend with
+        no filesystem path writes nothing. That is Postgres, and an in-memory
+        SQLite database.
+        """
         path = getattr(self.backend, "path", None)
-        if not path:
+        if not path or path == ":memory:":
             return
         target = Path(str(path) + ".receipt.json")
         temporary = Path(str(path) + ".receipt.json.tmp")
@@ -270,9 +276,10 @@ class Coordinator:
     def restore(self, snapshot: dict[str, Any], receipt: dict[str, Any]) -> None:
         """Replace this coordinator from a checkpoint only when the operator receipt matches.
 
-        The receipt digest is the one recorded at checkpoint time. snapshot['digest']
-        is not authority. Validation finishes before the first write. The writes
-        are one transaction and roll back together.
+        The receipt is supplied by the caller. It is not read back from disk.
+        snapshot['digest'] is not authority. Validation of the receipt schema,
+        the digest shape, and the chain finishes before the first write. The
+        writes are one transaction and roll back together.
         """
         if snapshot.get("schema") != "odsp.coordinator-checkpoint.v1":
             raise ValueError("unknown checkpoint")
