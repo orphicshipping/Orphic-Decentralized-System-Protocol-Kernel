@@ -166,7 +166,7 @@ Alternatives: leave the old id on the new bytes.
 
 Reason: a source change without a version bump hides the pin change.
 
-## D19. Resume uses the same request digest as submit
+## D21. Resume uses the same request digest as submit
 
 Decision: `Coordinator.resume` hashes operation and arguments with the same canonical digest `submit` stores on the job. A mismatch returns the refusal envelope `idempotency_key_conflict` and writes nothing. Argument key order does not change the digest. A job already marked `failed` stays failed and does not gain a second receipt.
 

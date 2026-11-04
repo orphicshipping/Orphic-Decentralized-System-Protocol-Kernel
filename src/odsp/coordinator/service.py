@@ -111,7 +111,7 @@ class Coordinator:
         if existing is not None:
             self.backend.commit()
             if existing["request_digest"] != digest:
-                # ValueError, not the resume envelope. See D19.
+                # ValueError, not the resume envelope. See D21.
                 raise ValueError("idempotency_key_conflict")
             replay = dict(existing)
             replay["replayed"] = True
@@ -280,7 +280,7 @@ class Coordinator:
         if stored is None:
             return self.submit(operation, arguments, idempotency_key)
         if stored[0] != digest:
-            # Refusal envelope, not submit's ValueError. See D19. Nothing is written.
+            # Refusal envelope, not submit's ValueError. See D21. Nothing is written.
             return _refused("idempotency_key_conflict")
         existing = loads(stored[1])
         if existing is None:
