@@ -1,0 +1,46 @@
+{
+  "label": "example data",
+  "measured_property": {
+    "schema": "odsp.measured_property.v1",
+    "property_id": "example-yield-strength",
+    "value": 240.0,
+    "unit": "MPa",
+    "clock": "2026-10-02T00:00:00Z",
+    "uncertainty": 5.0,
+    "test_conditions": {"temperature_k": 293.15, "method": "example-tensile"}
+  },
+  "design_tolerance": {
+    "schema": "odsp.design_tolerance.v1",
+    "tolerance_id": "example-min-yield",
+    "minimum": 250.0,
+    "unit": "MPa",
+    "clock": "2026-01-01T00:00:00Z",
+    "uncertainty": 0.0
+  },
+  "supplier_lot": {
+    "schema": "odsp.supplier_lot.v1",
+    "lot_id": "example-lot-14",
+    "sku": "example-sku",
+    "unit": "1",
+    "clock": "2026-09-15T00:00:00Z",
+    "uncertainty": null
+  },
+  "facility_capability": {
+    "schema": "odsp.facility_capability.v1",
+    "facility_id": "example-plant",
+    "process": "example-forming",
+    "capacity_per_day": 20,
+    "unit": "1/d",
+    "clock": "2026-10-01T00:00:00Z",
+    "uncertainty": 1.0
+  },
+  "route_exposure": {
+    "schema": "odsp.route_exposure.v1",
+    "route_id": "example-route",
+    "distance_km": 400.0,
+    "unit": "km",
+    "clock": "2026-10-03T00:00:00Z",
+    "uncertainty": 10.0,
+    "humidity_exposure": "uncontrolled"
+  }
+}
