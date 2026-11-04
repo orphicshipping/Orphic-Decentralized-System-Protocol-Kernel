@@ -114,6 +114,13 @@ class LogisticsRecordsTest(OdspTest):
             read_records(_job(capture))
         self.assertEqual(str(caught.exception), "live_endpoint_refused")
 
+    def test_an_authorizing_catalog_is_refused(self) -> None:
+        capture = _catalog()
+        capture["fixture"]["capabilities"]["executionAuthorized"] = True
+        with self.assertRaises(ValueError) as caught:
+            read_records(_job(capture))
+        self.assertEqual(str(caught.exception), "authorizes_execution")
+
     def test_catalog_implementations_must_be_a_list(self) -> None:
         capture = _catalog()
         capture["fixture"]["capabilities"]["implementations"] = {"capabilityId": "a"}
