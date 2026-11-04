@@ -517,9 +517,10 @@ class Store:
         when that attempt already finished, or ("wait", None) when another
         caller owns a live claim. IntegrityError from a lost insert is a wait
         or a replay, never a second execution. A plan may have at most
-        MAX_ATTEMPTS_PER_PLAN distinct attempt keys. A claim whose recorded
-        owner is still alive is never taken over. A dead owner is. A claim
-        with no owner identity is taken over only after CLAIM_TTL_SECONDS.
+        MAX_ATTEMPTS_PER_PLAN distinct attempt keys.         A claim whose recorded
+        owner is still alive is never taken over. A dead owner is held. A claim
+        with no owner identity waits until CLAIM_TTL_SECONDS and is then held.
+        It is never taken over.
         """
         now = _claim_stamp()
         with self._lock:
@@ -572,25 +573,14 @@ class Store:
                 if not _identity_known(detail) and not _claim_expired(row["created_at"]):
                     self._db.rollback()
                     return ("wait", None)
-                if _identity_known(detail) and not owner_alive(detail):
-                    self._db.execute(
-                        "UPDATE runs SET status = 'recovery_hold' WHERE attempt_key = ? AND status = 'claimed'",
-                        (attempt_key,),
-                    )
-                    self._db.commit()
-                    raise Refusal(RECOVERY_HOLD, "The previous owner is gone. The run is held for the operator.")
-                cursor = self._db.execute(
-                    """
-                    UPDATE runs SET created_at = ?, detail = ?
-                    WHERE attempt_key = ? AND status = 'claimed'
-                    """,
-                    (now, canonical_bytes(_claim_detail()).decode("ascii"), attempt_key),
+                self._db.execute(
+                    "UPDATE runs SET status = 'recovery_hold' WHERE attempt_key = ? AND status = 'claimed'",
+                    (attempt_key,),
                 )
-                if cursor.rowcount != 1:
-                    self._db.rollback()
-                    return ("wait", None)
                 self._db.commit()
-                return ("execute", now)
+                if _identity_known(detail):
+                    raise Refusal(RECOVERY_HOLD, "The previous owner is gone. The run is held for the operator.")
+                raise Refusal(RECOVERY_HOLD, "The claim has no owner identity. The run is held for the operator.")
             except Refusal:
                 raise
             except sqlite3.IntegrityError:
