@@ -825,6 +825,30 @@ class Store:
                     raise JournalError("audit journal write failed") from exc
                 raise
 
+    def run_immediate(self, change: Any, audit_of: Any = None) -> Any:
+        """One transaction. An audit row is written only when audit_of returns one."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            offset: int | None = None
+            prior_anchor: bytes | None = None
+            started_audit = False
+            try:
+                result = change()
+                audit = audit_of(result) if audit_of is not None else None
+                if audit is not None:
+                    started_audit = True
+                    offset, prior_anchor = self._record_audit(**audit)
+                self._commit_audit()
+                return result
+            except Exception as exc:
+                self._db.rollback()
+                if offset is not None:
+                    self._truncate_jsonl(offset)
+                    self._restore_anchor(prior_anchor)
+                if started_audit:
+                    raise JournalError("audit journal write failed") from exc
+                raise
+
     def audit(
         self,
         *,
@@ -1400,12 +1424,18 @@ class Store:
             ).fetchone()
         return None if row is None else dict(row)
 
-    def record_release_retrieval(self, *, principal_id: str, session_id: str, digest: str) -> None:
-        with self._lock:
+    def record_release_retrieval(self, *, principal_id: str, session_id: str, digest: str, commit: bool = True) -> None:
+        def write() -> None:
             self._db.execute(
                 "INSERT INTO release_retrievals (principal_id, session_id, digest, retrieved_at) VALUES (?, ?, ?, ?)",
                 (principal_id, session_id, digest, _now()),
             )
+
+        if not commit:
+            write()
+            return
+        with self._lock:
+            write()
             self._db.commit()
 
     def release_session(self, session_id: str) -> dict[str, Any] | None:
@@ -1422,16 +1452,25 @@ class Store:
         release_id: str,
         grade: str,
         activated_at: str,
+        status: str = "active",
+        successor: str | None = None,
+        commit: bool = True,
     ) -> None:
-        with self._lock:
+        def write() -> None:
             self._db.execute(
                 """
                 INSERT INTO release_sessions
                     (session_id, principal_id, digest, release_id, grade, activated_at, status, successor)
-                VALUES (?, ?, ?, ?, ?, ?, 'active', NULL)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (session_id, principal_id, digest, release_id, grade, activated_at),
+                (session_id, principal_id, digest, release_id, grade, activated_at, status, successor),
             )
+
+        if not commit:
+            write()
+            return
+        with self._lock:
+            write()
             self._db.commit()
 
     def mark_release_sessions_stale(self, digest: str, successor: str | None, *, commit: bool = True) -> None:
