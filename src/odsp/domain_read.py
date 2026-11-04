@@ -38,6 +38,10 @@ def read_record(domain: str, record: dict[str, Any]) -> dict[str, Any]:
     if domain == "metrology":
         if record.get("schema") != "ciw.metrology-case.v1" or not isinstance(record.get("profile"), str):
             raise ValueError("metrology record schema is not ciw.metrology-case.v1")
+        if "inspection_ref" in record:
+            from odsp.metrology_contract import case, encode
+
+            case(encode(record))
         return {
             "domain": domain,
             "record": {"schema": record["schema"], "profile": record["profile"], "authority": dict(AUTHORITY)},

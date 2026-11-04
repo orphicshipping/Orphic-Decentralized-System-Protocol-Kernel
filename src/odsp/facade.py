@@ -12,7 +12,10 @@ import time
 from typing import Any
 
 from odsp.canonical import digest_of, sha256_digest
+from odsp.instruments.band_index import INSTRUMENT_ID as BAND_ID
+from odsp.instruments.cloud_qa import INSTRUMENT_ID as CLOUD_ID
 from odsp.instruments.control_reconcile import INSTRUMENT_ID as RECONCILE_ID
+from odsp.instruments.epoch_change import INSTRUMENT_ID as EPOCH_ID
 from odsp.instruments.covariance import (
     CAPTURE_TYPE,
     INSTRUMENT_ID as COVARIANCE_ID,
@@ -22,7 +25,7 @@ from odsp.instruments.covariance import (
 from odsp.instruments.crs_reproject import INSTRUMENT_ID as REPROJECT_ID
 from odsp.isolation import InstrumentCrashed, run_instrument
 from odsp.pins import instrument_source, pin_index, verify_proj_runtime
-from odsp.records import GNSS_TYPE, validate_gnss_rtk
+from odsp.records import GNSS_TYPE, validate_gnss_rtk, validate_point_cloud, validate_raster
 from odsp.policy import Policy
 from odsp.refusals import (
     ATTEMPT_CONFLICT,
@@ -550,6 +553,18 @@ class Facade:
             if parameters != {"confidence": "0.95"}:
                 raise Refusal(INVALID_ARGUMENT, "confidence is not the pinned level.")
             return {"confidence": "0.95"}
+        if instrument_id == EPOCH_ID:
+            if parameters != {"confidence": "0.95"}:
+                raise Refusal(INVALID_ARGUMENT, "confidence is not the pinned level.")
+            return {"confidence": "0.95"}
+        if instrument_id == BAND_ID:
+            if parameters != {"index": "ndvi"}:
+                raise Refusal(INVALID_ARGUMENT, "index is not the pinned band index.")
+            return {"index": "ndvi"}
+        if instrument_id == CLOUD_ID:
+            if parameters != {"qa": "bounds"}:
+                raise Refusal(INVALID_ARGUMENT, "qa is not the pinned cloud check.")
+            return {"qa": "bounds"}
         raise Refusal(MISSING_GRANT, "The bound principal does not hold that instrument.")
 
     def _instrument_job(self, body: dict[str, Any], captures: list[dict[str, Any]]) -> dict[str, Any]:
@@ -561,6 +576,15 @@ class Facade:
                 "control": captures[1],
                 "survey_digest": body["evidence_ids"][0],
                 "control_digest": body["evidence_ids"][1],
+            }
+        if body["instrument_id"] == EPOCH_ID:
+            return {
+                "instrument_id": body["instrument_id"],
+                "parameters": body["parameters"],
+                "before": captures[0],
+                "after": captures[1],
+                "before_digest": body["evidence_ids"][0],
+                "after_digest": body["evidence_ids"][1],
             }
         return {
             "instrument_id": body["instrument_id"],
@@ -578,7 +602,14 @@ class Facade:
         if sha256_digest(blob) != evidence_id:
             raise Refusal(DIGEST_MISMATCH, "Stored bytes do not match the content address.")
         payload = json.loads(blob.decode("utf-8"))
-        capture = validate_gnss_rtk(payload) if expected == GNSS_TYPE else validate_capture(payload)
+        if expected == GNSS_TYPE:
+            capture = validate_gnss_rtk(payload)
+        elif expected == "geo.raster":
+            capture = validate_raster(payload)
+        elif expected == "geo.point_cloud":
+            capture = validate_point_cloud(payload)
+        else:
+            capture = validate_capture(payload)
         if digest_of(capture) != evidence_id:
             raise Refusal(DIGEST_MISMATCH, "Capture bytes do not match the retained digest.")
         return capture
@@ -598,6 +629,10 @@ class Facade:
             return self._accept_reproject(produced, body, captures[0])
         if body["instrument_id"] == RECONCILE_ID:
             return self._accept_reconcile(produced, body, captures)
+        if body["instrument_id"] in {EPOCH_ID, BAND_ID, CLOUD_ID}:
+            if produced.get("instrument_id") != body["instrument_id"] or produced.get("needs_review") is not True:
+                raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
+            return produced
         raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
 
     def _accept_covariance(self, produced: dict[str, Any], body: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
@@ -659,6 +694,9 @@ class Facade:
             "survey_digest",
             "control_digest",
             "points",
+            "aggregate_chi_square",
+            "aggregate_degrees_of_freedom",
+            "aggregate_critical",
         }
         reconciliation = produced.get("reconciliation")
         if (

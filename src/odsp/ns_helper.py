@@ -57,6 +57,9 @@ _ALLOWED_FILES = {
     "canonical.py",
     "crs_reproject.py",
     "control_reconcile.py",
+    "epoch_change.py",
+    "band_index.py",
+    "cloud_qa.py",
 }
 _PYPROJ_SYSTEM_LIBS = (
     "/lib/x86_64-linux-gnu/libstdc++.so.6",

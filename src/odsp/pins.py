@@ -26,6 +26,9 @@ _FIXED_SOURCE = {
     "physical.covariance_propagate@1.0.1": _PACKAGE / "instruments" / "covariance.py",
     "geo.crs_reproject@1.0.0": _PACKAGE / "instruments" / "crs_reproject.py",
     "geo.control_reconcile@1.0.0": _PACKAGE / "instruments" / "control_reconcile.py",
+    "geo.epoch_change@1.0.0": _PACKAGE / "instruments" / "epoch_change.py",
+    "geo.band_index@1.0.0": _PACKAGE / "instruments" / "band_index.py",
+    "geo.cloud_qa@1.0.0": _PACKAGE / "instruments" / "cloud_qa.py",
 }
 _MAX_SOURCE_BYTES = 2_000_000
 _PILOT_COMMIT = "34361b982537e1d9b9cbf7aad5ed9b99cff3887f"

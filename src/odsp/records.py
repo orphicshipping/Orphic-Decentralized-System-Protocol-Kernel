@@ -18,7 +18,11 @@ SUBJECT_CLASSES = frozenset({"place", "asset", "infrastructure", "imagery"})
 FIX_QUALITIES = frozenset({"fixed", "float", "dgps", "autonomous", "control"})
 _TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _CRS = re.compile(r"^EPSG:[1-9][0-9]{3,5}$")
+_UTM = re.compile(r"^EPSG:32[67](?:0[1-9]|[1-5][0-9]|60)$")
 _EPOCH = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+_GNSS_REQUIRED = frozenset({"schema", "capture_type", "source_identity", "subject_class", "crs", "epoch", "points"})
+_GNSS_OPTIONAL = frozenset({"crs_declaration", "pdop", "hdop", "satellite_count", "baseline_m"})
 
 
 class CaptureRejected(ValueError):
@@ -38,23 +42,44 @@ def validate_observation(payload: Any) -> dict[str, Any]:
             raise Refusal(DOMAIN_FORBIDDEN, "That domain is not on the internal surface.")
     if isinstance(payload, dict) and payload.get("capture_type") == GNSS_TYPE:
         return validate_gnss_rtk(payload)
+    if isinstance(payload, dict) and payload.get("capture_type") == "geo.raster":
+        return validate_raster(payload)
+    if isinstance(payload, dict) and payload.get("capture_type") == "geo.point_cloud":
+        return validate_point_cloud(payload)
     return validate_capture(payload)
+
+
+def gnss_crs_allowed(crs: str) -> bool:
+    return crs in {"EPSG:4326", "EPSG:3857", "LOCAL:ENU"} or _UTM.fullmatch(crs) is not None
+
+
+def _crs_declaration(value: Any) -> dict[str, Any]:
+    """Pilot spatial_requests._crs, bound to content-addressed definition refs."""
+    required = {"id", "definition_ref", "datum_ref", "axis_order", "coordinate_epoch"}
+    if not isinstance(value, dict) or set(value) != required:
+        raise CaptureRejected("CRS declaration is incomplete")
+    if not isinstance(value["id"], str) or not value["id"].strip():
+        raise CaptureRejected("CRS declaration is incomplete")
+    for name in ("definition_ref", "datum_ref"):
+        if not isinstance(value[name], str) or _DIGEST.fullmatch(value[name]) is None:
+            raise CaptureRejected("CRS definition is not a content digest")
+    axes = value["axis_order"]
+    if not isinstance(axes, list) or not 2 <= len(axes) <= 3 or len(set(axes)) != len(axes):
+        raise CaptureRejected("CRS axis order is not two or three unique axes")
+    if any(not isinstance(axis, str) or not axis.strip() for axis in axes):
+        raise CaptureRejected("CRS axis order is not two or three unique axes")
+    epoch = value["coordinate_epoch"]
+    if epoch is not None and (isinstance(epoch, bool) or not isinstance(epoch, (int, float)) or not math.isfinite(float(epoch))):
+        raise CaptureRejected("CRS coordinate epoch is not finite or null")
+    return value
 
 
 def validate_gnss_rtk(payload: Any) -> dict[str, Any]:
     _reject_person_keys(payload)
     if not isinstance(payload, dict):
         raise CaptureRejected("capture is not an object")
-    allowed = {
-        "schema",
-        "capture_type",
-        "source_identity",
-        "subject_class",
-        "crs",
-        "epoch",
-        "points",
-    }
-    if set(payload) != allowed:
+    fields = set(payload)
+    if not _GNSS_REQUIRED <= fields or fields - _GNSS_REQUIRED - _GNSS_OPTIONAL:
         raise CaptureRejected("GNSS capture fields are not the pinned set")
     if payload["schema"] != GNSS_SCHEMA or payload["capture_type"] != GNSS_TYPE:
         raise CaptureRejected("capture type is not geo.gnss_rtk")
@@ -66,8 +91,17 @@ def validate_gnss_rtk(payload: Any) -> dict[str, Any]:
         raise CaptureRejected("source identity is not an asset token")
     if subject not in SUBJECT_CLASSES:
         raise Refusal(PERSON_SUBJECT_FORBIDDEN, "The subject is not a place, asset, infrastructure, or imagery.")
-    if crs not in {"EPSG:4326", "EPSG:3857"}:
-        raise CaptureRejected("CRS is not a pinned grid-free code")
+    if not isinstance(crs, str) or not gnss_crs_allowed(crs):
+        raise CaptureRejected("CRS is not a pinned code")
+    if "crs_declaration" in payload:
+        _crs_declaration(payload["crs_declaration"])
+    for name in ("pdop", "hdop", "baseline_m"):
+        if name in payload:
+            _num(payload[name])
+            if payload[name] < 0:
+                raise CaptureRejected(f"{name} is negative")
+    if "satellite_count" in payload and (isinstance(payload["satellite_count"], bool) or not isinstance(payload["satellite_count"], int) or payload["satellite_count"] < 0):
+        raise CaptureRejected("satellite_count is not a count")
     if not isinstance(epoch, str) or not _EPOCH.fullmatch(epoch):
         raise CaptureRejected("epoch is not UTC RFC3339")
     points = payload["points"]
@@ -77,7 +111,7 @@ def validate_gnss_rtk(payload: Any) -> dict[str, Any]:
     seen: set[str] = set()
     for point in points:
         cleaned.append(_point(point, crs, seen))
-    return {
+    result: dict[str, Any] = {
         "schema": GNSS_SCHEMA,
         "capture_type": GNSS_TYPE,
         "source_identity": source,
@@ -86,6 +120,14 @@ def validate_gnss_rtk(payload: Any) -> dict[str, Any]:
         "epoch": epoch,
         "points": cleaned,
     }
+    if "crs_declaration" in payload:
+        result["crs_declaration"] = _crs_declaration(payload["crs_declaration"])
+    for name in ("pdop", "hdop", "baseline_m"):
+        if name in payload:
+            result[name] = _num(payload[name])
+    if "satellite_count" in payload:
+        result["satellite_count"] = payload["satellite_count"]
+    return result
 
 
 def _point(point: Any, crs: str, seen: set[str]) -> dict[str, Any]:
@@ -142,6 +184,68 @@ def _matrix(value: Any) -> list[list[float]]:
             if matrix[i][j] != matrix[j][i]:
                 raise CaptureRejected("covariance is not symmetric")
     return matrix
+
+
+def validate_raster(payload: Any) -> dict[str, Any]:
+    _reject_person_keys(payload)
+    required = {"schema", "capture_type", "source_identity", "subject_class", "crs", "epoch", "sensor", "red", "nir"}
+    if not isinstance(payload, dict) or set(payload) != required:
+        raise CaptureRejected("raster fields are not the pinned set")
+    if payload["schema"] != "odsp.raster_capture.v1" or payload["capture_type"] != "geo.raster":
+        raise CaptureRejected("capture type is not geo.raster")
+    if payload["subject_class"] not in SUBJECT_CLASSES:
+        raise Refusal(PERSON_SUBJECT_FORBIDDEN, "The subject is not a place, asset, infrastructure, or imagery.")
+    if not gnss_crs_allowed(payload["crs"]):
+        raise CaptureRejected("CRS is not a pinned code")
+    red = _band(payload["red"])
+    nir = _band(payload["nir"])
+    if len(red) != len(nir):
+        raise CaptureRejected("bands must be the same length")
+    return {
+        "schema": "odsp.raster_capture.v1",
+        "capture_type": "geo.raster",
+        "source_identity": payload["source_identity"],
+        "subject_class": payload["subject_class"],
+        "crs": payload["crs"],
+        "epoch": payload["epoch"],
+        "sensor": payload["sensor"],
+        "red": red,
+        "nir": nir,
+    }
+
+
+def validate_point_cloud(payload: Any) -> dict[str, Any]:
+    _reject_person_keys(payload)
+    required = {"schema", "capture_type", "source_identity", "subject_class", "crs", "epoch", "points"}
+    if not isinstance(payload, dict) or set(payload) != required:
+        raise CaptureRejected("point cloud fields are not the pinned set")
+    if payload["schema"] != "odsp.point_cloud.v1" or payload["capture_type"] != "geo.point_cloud":
+        raise CaptureRejected("capture type is not geo.point_cloud")
+    if payload["subject_class"] not in SUBJECT_CLASSES:
+        raise Refusal(PERSON_SUBJECT_FORBIDDEN, "The subject is not a place, asset, infrastructure, or imagery.")
+    points = payload["points"]
+    if not isinstance(points, list) or not points or len(points) > 4096:
+        raise CaptureRejected("point count is outside 1..4096")
+    cleaned = []
+    for point in points:
+        if not isinstance(point, list) or len(point) != 3:
+            raise CaptureRejected("a point is not an xyz triple")
+        cleaned.append([_num(item) for item in point])
+    return {
+        "schema": "odsp.point_cloud.v1",
+        "capture_type": "geo.point_cloud",
+        "source_identity": payload["source_identity"],
+        "subject_class": payload["subject_class"],
+        "crs": payload["crs"],
+        "epoch": payload["epoch"],
+        "points": cleaned,
+    }
+
+
+def _band(value: Any) -> list[float]:
+    if not isinstance(value, list) or not value or len(value) > 4096:
+        raise CaptureRejected("band length is outside 1..4096")
+    return [_num(item) for item in value]
 
 
 def _reject_person_keys(value: Any) -> None:

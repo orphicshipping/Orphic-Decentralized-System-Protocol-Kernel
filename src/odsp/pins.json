@@ -22,7 +22,10 @@
       "evidence_count": 1,
       "input_schema": "odsp.geographic_capture.v1",
       "capture_type": "geo.metrology",
-      "models": ["identity", "scale_half"],
+      "models": [
+        "identity",
+        "scale_half"
+      ],
       "flagged": true,
       "note": "FLAGGED pin change. Version bumped from 1.0.0 to 1.0.1 because the companion ships canonical.py and the pin now covers those bytes. Propagation is unchanged. Internal pin, not a pilot calibration. scale_half is a verification model (H = 0.5 I)."
     },
@@ -43,7 +46,9 @@
       "proj": "9.5.1",
       "proj_db_sha256": "a25d85a2ebfc4584eba65186b7c41743b084ce5d391941cbb41c805947b77109",
       "proj_network": "OFF",
-      "allowed_transforms": ["EPSG:4326->EPSG:3857"],
+      "allowed_transforms": [
+        "EPSG:4326->EPSG:3857"
+      ],
       "flagged": true,
       "note": "FLAGGED alignment. Pilot spatial_records.py requires pyproj 3.7.2 (not declared in the pilot pyproject). This pin is that wheel and the PROJ 9.5.1 proj.db it ships. The earlier internal pin was 3.8.0 / PROJ 9.8.1. No runtime grid download. The coordinate check is the PROJ webmerc worked example (2 49 -> 222638.98 6274861.39), which is our CRS-to-CRS path. The pilot has no CRS-to-CRS covariance source; its PROJ string is local-frame ENU."
     },
@@ -52,7 +57,7 @@
       "name": "geo.control_reconcile",
       "version": "1.0.0",
       "source": "src/odsp/instruments/control_reconcile.py",
-      "source_sha256": "b4d061cf3dab86b29fb48f649fbc9673a6d44314821ce37c6042ecec00a283f6",
+      "source_sha256": "c87a19c1c9535abc2cf6917628231c355f1dc6227745d1a8c7e150a179e3594b",
       "canonical_sha256": "cc05dc27bdc5e243e60a5303fa4c889c73644316dc0ef0c3e1c17063e9f38230",
       "entry": "control_reconcile.py",
       "needs_pyproj": false,
@@ -61,7 +66,55 @@
       "capture_type": "geo.gnss_rtk",
       "models": [],
       "flagged": true,
-      "note": "FLAGGED. Critical value is the pilot fluid_experiment_statistics.critical_value(0.05, 2), which rounds to the NIST/SEMATECH 5.991 table entry. No GNSS residual vector exists in the pilot."
+      "note": "FLAGGED. Critical value is the pilot fluid_experiment_statistics.critical_value(0.05, 2), which rounds to the NIST/SEMATECH 5.991 table entry. No GNSS residual vector exists in the pilot. Aggregate chi-square is the sum across points, df = 2 per point."
+    },
+    {
+      "id": "geo.epoch_change@1.0.0",
+      "name": "geo.epoch_change",
+      "version": "1.0.0",
+      "source": "src/odsp/instruments/epoch_change.py",
+      "source_sha256": "d2d4c2a7945019c7b02ab8be65de9643c0b2646422e7f9b644fe145e6dd5a789",
+      "canonical_sha256": "cc05dc27bdc5e243e60a5303fa4c889c73644316dc0ef0c3e1c17063e9f38230",
+      "entry": "epoch_change.py",
+      "needs_pyproj": false,
+      "evidence_count": 2,
+      "input_schema": "odsp.capture.v1",
+      "capture_type": "geo.gnss_rtk",
+      "models": [],
+      "flagged": true,
+      "note": "FLAGGED gap instrument. The pilot has no GNSS epoch-change module. Horizontal chi-square on two retained captures."
+    },
+    {
+      "id": "geo.band_index@1.0.0",
+      "name": "geo.band_index",
+      "version": "1.0.0",
+      "source": "src/odsp/instruments/band_index.py",
+      "source_sha256": "37e560d766d3fd936a87452c3aae353bdf19a12ed97628fbf18d2159871ef863",
+      "canonical_sha256": "cc05dc27bdc5e243e60a5303fa4c889c73644316dc0ef0c3e1c17063e9f38230",
+      "entry": "band_index.py",
+      "needs_pyproj": false,
+      "evidence_count": 1,
+      "input_schema": "odsp.capture.v1",
+      "capture_type": "geo.raster",
+      "models": [],
+      "flagged": true,
+      "note": "FLAGGED subset. NDVI only. The GSC raster provider pin 056dd42 is not executed; that worker revision is external."
+    },
+    {
+      "id": "geo.cloud_qa@1.0.0",
+      "name": "geo.cloud_qa",
+      "version": "1.0.0",
+      "source": "src/odsp/instruments/cloud_qa.py",
+      "source_sha256": "8c5c6937414d3b0aa232d0a3462ed919e2067ad169ef0985d595ec30502864bc",
+      "canonical_sha256": "cc05dc27bdc5e243e60a5303fa4c889c73644316dc0ef0c3e1c17063e9f38230",
+      "entry": "cloud_qa.py",
+      "needs_pyproj": false,
+      "evidence_count": 1,
+      "input_schema": "odsp.capture.v1",
+      "capture_type": "geo.point_cloud",
+      "models": [],
+      "flagged": true,
+      "note": "FLAGGED gap instrument. The pilot has no LiDAR module. Bounds and count of a retained point list."
     }
   ]
 }
