@@ -8,8 +8,11 @@ does not collect person-oriented records.
 
 from __future__ import annotations
 
+import base64
 import json
 import math
+import re
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
 
@@ -195,4 +198,254 @@ def ingest_raster_scene(
         "capture_type": "geo.raster_scene",
         "admitted": False,
         "executed_worker": False,
+    }
+
+
+# Offline observation envelopes from the pilot src/ciw/offline_intake.py.
+# These interpret a host-selected capture. They do not open a device, broker, or socket.
+_OFFLINE_PROTOCOLS = ("ros2.joint-state.v1", "opcua.scalar.v1", "mqtt.scalar-observation.v1")
+_OFFLINE_UNSUPPORTED = (
+    "raw_ros_bag",
+    "opcua_wire",
+    "mqtt_wire",
+    "live_connection",
+    "commands",
+    "subscriptions",
+    "retention",
+    "state_admission",
+)
+_OFFLINE_CLAIMS = {
+    "authorizes_execution": False,
+    "authorizes_state_admission": False,
+    "physical_validity_established": False,
+    "control_authority": False,
+    "live_source_read": False,
+}
+_OFFLINE_TIME = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?Z\Z")
+_OFFLINE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}\Z")
+_MQTT_SCHEMA = "odsp.scalar-observation.v1"
+
+
+class _IntakeShape(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _closed(value: Any, required: set[str]) -> None:
+    if type(value) is not dict or set(value) != required:
+        raise _IntakeShape("intake_contract_refused")
+
+
+def _integer(value: Any, low: int, high: int) -> None:
+    if type(value) is not int or not low <= value <= high:
+        raise _IntakeShape("invalid_intake_number")
+
+
+def _text(value: Any, limit: int, *, nonempty: bool = True) -> str:
+    if type(value) is not str or len(value) > limit or (nonempty and value == ""):
+        raise _IntakeShape("intake_contract_refused")
+    return value
+
+
+def _instant(value: Any) -> str:
+    if type(value) is not str or _OFFLINE_TIME.fullmatch(value) is None:
+        raise _IntakeShape("invalid_intake_time")
+    try:
+        datetime.fromisoformat(value[:19])
+    except ValueError:
+        raise _IntakeShape("invalid_intake_time") from None
+    return value
+
+
+def _finite(value: Any) -> float:
+    if type(value) not in (int, float) or isinstance(value, bool) or not math.isfinite(value) or abs(value) > 1e150:
+        raise _IntakeShape("invalid_intake_number")
+    return value
+
+
+def _identifier(value: Any) -> str:
+    if type(value) is not str or _OFFLINE_ID.fullmatch(value) is None:
+        raise _IntakeShape("invalid_intake_identifier")
+    return value
+
+
+def _ros_joint(value: Any) -> dict[str, Any]:
+    """Pilot _ros: host-declared joint types, with clock synchronization not established."""
+    _closed(value, {"stamp", "clock", "frame_id", "name", "joint_type", "position", "velocity", "effort"})
+    _closed(value["stamp"], {"sec", "nanosec"})
+    _integer(value["stamp"]["sec"], -(2**31), 2**31 - 1)
+    _integer(value["stamp"]["nanosec"], 0, 999999999)
+    _closed(value["clock"], {"domain", "clock_id"})
+    if value["clock"]["domain"] not in ("simulation", "source"):
+        raise _IntakeShape("invalid_intake_clock")
+    _identifier(value["clock"]["clock_id"])
+    _text(value["frame_id"], 128, nonempty=False)
+    names = value["name"]
+    if type(names) is not list or not 1 <= len(names) <= 64:
+        raise _IntakeShape("intake_joint_limit")
+    for name in names:
+        _identifier(name)
+    if len(set(names)) != len(names):
+        raise _IntakeShape("duplicate_intake_joint")
+    kinds = value["joint_type"]
+    if type(kinds) is not list or len(kinds) != len(names) or any(kind not in ("revolute", "prismatic") for kind in kinds):
+        raise _IntakeShape("invalid_intake_joint_type")
+    for field in ("position", "velocity", "effort"):
+        values = value[field]
+        if type(values) is not list or len(values) not in (0, len(names)):
+            raise _IntakeShape("intake_joint_length_mismatch")
+        for sample in values:
+            _finite(sample)
+    joints = []
+    for index, name in enumerate(names):
+        units = ("rad", "rad/s", "N.m") if kinds[index] == "revolute" else ("m", "m/s", "N")
+        joints.append(
+            {
+                "name": name,
+                "joint_type": kinds[index],
+                **{
+                    field: {"value": value[field][index] if value[field] else None, "unit": unit}
+                    for field, unit in zip(("position", "velocity", "effort"), units)
+                },
+            }
+        )
+    return {
+        "kind": "joint_state",
+        "clock": deepcopy(value["clock"]),
+        "stamp": deepcopy(value["stamp"]),
+        "frame_id": value["frame_id"],
+        "joints": joints,
+        "units_basis": "host_declared_joint_types",
+        "clock_synchronization": "not_established",
+        "empty_observation": not any(value[key] for key in ("position", "velocity", "effort")),
+    }
+
+
+def _opcua_scalar(value: Any) -> dict[str, Any]:
+    """Pilot _opcua: a bad or reserved status withholds the value."""
+    _closed(
+        value,
+        {"node_id", "datatype", "value", "unit", "status_code", "source_timestamp", "server_timestamp"},
+    )
+    node_id = _text(value["node_id"], 256)
+    if any(ord(char) < 32 or ord(char) == 127 for char in node_id):
+        raise _IntakeShape("invalid_intake_node")
+    if type(value["datatype"]) is not str or value["datatype"] not in ("Boolean", "Int32", "UInt32", "Double", "String"):
+        raise _IntakeShape("unsupported_intake_datatype")
+    _integer(value["status_code"], 0, 2**32 - 1)
+    severity = ("good", "uncertain", "bad", "reserved")[value["status_code"] >> 30]
+    for field in ("source_timestamp", "server_timestamp"):
+        if value[field] is not None:
+            _instant(value[field])
+    _text(value["unit"], 32, nonempty=False)
+    sample, datatype = value["value"], value["datatype"]
+    if sample is None:
+        if severity == "good":
+            raise _IntakeShape("intake_good_value_missing")
+    elif datatype == "Boolean":
+        if type(sample) is not bool:
+            raise _IntakeShape("invalid_intake_boolean")
+    elif datatype == "Int32":
+        _integer(sample, -(2**31), 2**31 - 1)
+    elif datatype == "UInt32":
+        _integer(sample, 0, 2**32 - 1)
+    elif datatype == "Double":
+        _finite(sample)
+    else:
+        _text(sample, 256, nonempty=False)
+    # Preserve the submitted observation separately. Do not present a bad or
+    # reserved value as an available observation.
+    available = sample is not None and severity in ("good", "uncertain")
+    return {
+        "kind": "scalar",
+        "node_id": node_id,
+        "datatype": datatype,
+        "value": deepcopy(sample) if severity in ("good", "uncertain") else None,
+        "unit": value["unit"],
+        "reported_quality": severity,
+        "reported_quality_verified": False,
+        "reported_value_available": available,
+        "source_timestamp": value["source_timestamp"],
+        "server_timestamp": value["server_timestamp"],
+        "clock_status": "source_time_missing" if value["source_timestamp"] is None else "source_declared",
+    }
+
+
+def _mqtt_scalar(value: Any) -> dict[str, Any]:
+    """Pilot _mqtt: control messages are refused and delivery flags stay unverified."""
+    _closed(value, {"message_type", "topic", "qos", "retain", "duplicate", "payload_b64"})
+    if value["message_type"] != "observation":
+        raise _IntakeShape("intake_control_message_refused")
+    topic = _text(value["topic"], 256)
+    if len(topic.encode("utf-8")) > 256 or any(char in topic for char in ("\0", "+", "#")):
+        raise _IntakeShape("invalid_intake_topic")
+    _integer(value["qos"], 0, 2)
+    if type(value["retain"]) is not bool or type(value["duplicate"]) is not bool:
+        raise _IntakeShape("invalid_intake_delivery_flags")
+    encoded = _text(value["payload_b64"], 5464)
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (ValueError, UnicodeError):
+        raise _IntakeShape("invalid_intake_payload_encoding") from None
+    if base64.b64encode(raw).decode("ascii") != encoded:
+        raise _IntakeShape("invalid_intake_payload_encoding")
+    if len(raw) > 4096:
+        raise _IntakeShape("intake_contract_refused")
+    try:
+        payload = json.loads(raw.decode("utf-8"), parse_constant=_reject_non_finite)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        raise _IntakeShape("intake_contract_refused") from None
+    _closed(payload, {"schema", "value", "unit", "observed_at"})
+    if payload["schema"] != _MQTT_SCHEMA:
+        raise _IntakeShape("intake_control_message_refused")
+    _finite(payload["value"])
+    _text(payload["unit"], 32, nonempty=False)
+    _instant(payload["observed_at"])
+    return {
+        "kind": "scalar",
+        "topic": topic,
+        "payload": payload,
+        "payload_digest": sha256_digest(raw),
+        "delivery_claims_verified": False,
+        "qos": value["qos"],
+        "retain": value["retain"],
+        "duplicate": value["duplicate"],
+    }
+
+
+def interpret_offline(record: Any) -> dict[str, Any]:
+    """Interpret one host-selected offline capture. Live sources stay refused."""
+    claims = dict(_OFFLINE_CLAIMS)
+    unsupported = list(_OFFLINE_UNSUPPORTED)
+    try:
+        if type(record) is not dict:
+            raise _IntakeShape("intake_contract_refused")
+        if record.get("subject_class") == "person":
+            raise Refusal(DOMAIN_FORBIDDEN, "Person-oriented collection is out of scope.")
+        protocol = record.get("protocol")
+        if protocol in _OFFLINE_UNSUPPORTED:
+            return {
+                "status": "refused",
+                "reason": "unsupported_intake_protocol",
+                "unsupported": unsupported,
+                **claims,
+            }
+        if type(protocol) is not str or protocol not in _OFFLINE_PROTOCOLS:
+            raise _IntakeShape("unsupported_intake_protocol")
+        if protocol == "opcua.scalar.v1":
+            interpreted = _opcua_scalar(record.get("observation"))
+        elif protocol == "mqtt.scalar-observation.v1":
+            interpreted = _mqtt_scalar(record.get("observation"))
+        else:
+            interpreted = _ros_joint(record.get("observation"))
+    except _IntakeShape as exc:
+        return {"status": "refused", "reason": exc.reason, "unsupported": unsupported, **claims}
+    return {
+        "status": "ok",
+        "protocol": protocol,
+        "record": deepcopy(record),
+        "interpreted": interpreted,
+        "unsupported": unsupported,
+        **claims,
     }
