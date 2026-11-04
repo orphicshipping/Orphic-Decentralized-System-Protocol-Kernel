@@ -166,6 +166,16 @@ Alternatives: leave the old id on the new bytes.
 
 Reason: a source change without a version bump hides the pin change.
 
+## D19. Coordinator restore trusts the operator receipt, not the snapshot
+
+Decision: `Coordinator.checkpoint` digests jobs, the chain, the outbox, leases, handoffs, exclusives, and `chain_head`. A SQLite file checkpoint writes that digest to `<database>.receipt.json`, beside the database, not inside it. The caller keeps that file and passes it to `restore`. `restore` does not open the file itself. An in-memory SQLite database and a Postgres backend have no filesystem path, so checkpoint writes no receipt file for them. `restore` compares the snapshot body with the receipt argument and does not treat `snapshot["digest"]` as authority. The receipt schema must be `odsp.coordinator-checkpoint-receipt.v1` and the digest must be `sha256:` plus 64 hex characters. That comparison and the chain-link check finish before the first insert. The inserts are one transaction. Any failure rolls them back.
+
+Alternatives: trust the digest carried inside the snapshot; or commit the restored rows and then check the chain.
+
+Reason: a snapshot can be edited and its embedded digest rewritten. A chain check does not see jobs or the outbox. A commit before the check leaves a bad restore in place.
+
+Reversibility: a later host can store the same receipt in the evidence-store audit journal. The restore rule stays the receipt, not the snapshot.
+
 ## D16. Bubblewrap is an optional argv, not the instrument sandbox
 
 Decision: `ProcessPolicy` can build a `bwrap --unshare-all` argument list. `resolve` still reports `sandbox: pivot_root`. If `bwrap` is absent, bubblewrap mode raises `bubblewrap_missing`.

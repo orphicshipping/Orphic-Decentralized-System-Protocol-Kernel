@@ -23,16 +23,16 @@ These steps are operator actions. They do not admit evidence, actuate equipment,
 
 ## Coordinator cold restore
 
-1. Take `Coordinator.checkpoint()` before maintenance.
-2. After a crash, open a new store and `restore` the checkpoint.
-3. Confirm `verify_chain()` equals `chain_head` and the checkpoint digest matches.
+1. Take `Coordinator.checkpoint()`. On a SQLite file this writes `<database>.receipt.json` beside the database. Keep that file with the operator. It is the trusted digest. In-memory SQLite and Postgres write no receipt file. The caller has to supply the receipt.
+2. After a crash, open a new coordinator and `restore(snapshot, receipt)`. Pass the receipt yourself. Restore does not read `<database>.receipt.json`. The digest inside the snapshot is not authority. A receipt with the wrong schema, or a digest that is not `sha256:` and 64 hex characters, is refused before any write.
+3. A mismatch refuses before any write. A failure while writing rolls the transaction back. Confirm `verify_chain()` equals the receipt `chain_head`.
 4. Resume an intent that has no receipt with `resume`. Do not submit a second execution for the same idempotency key.
 5. Hosted failover and PlanetScale are specified only. Do not provision them from this runbook.
 
 ## Seccomp
 
-Status: BLOCKED. `docs/SECCOMP_DRAFT.txt` is an unapplied strace draft. Do not load it into the companion. Prerequisite: a reviewed allowlist for this CPython build.
+Status: BLOCKED. Separate OS identities and seccomp need root and a reviewed syscall allowlist. `docs/SECCOMP_DRAFT.txt` is an unapplied strace draft. Do not load it into the companion, and do not claim the companion is seccomp-confined.
 
 ## Separate operator uid
 
-Status: BLOCKED on the owner's host. `scripts/install-operator-uid.sh` exits unless root runs it there. Prerequisite: root on the host that stores the operator policy, and a model uid that cannot read that policy.
+Status: BLOCKED. This needs root on the host that stores the operator policy. `scripts/install-operator-uid.sh` exits unless root runs it there. A same-privilege shell that can write a policy file can still call the operator commands. Prerequisite: an operator account whose home and policy are mode `0700`, and a model uid that cannot read them.

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 from pathlib import Path
 
@@ -15,6 +16,10 @@ ARGUMENTS = {"sample": 1}
 
 def _open(path: Path, *, crash_at: str | None = None) -> Coordinator:
     return Coordinator(SqliteBackend(str(path)), crash_at=crash_at)
+
+
+def _operator_receipt(path: Path) -> dict:
+    return json.loads(Path(str(path) + ".receipt.json").read_text(encoding="utf-8"))
 
 
 class CharterCoordinatorTest(OdspTest):
@@ -42,7 +47,7 @@ class CharterCoordinatorTest(OdspTest):
             snapshot = service.checkpoint()
             service.close()
             restored = _open(root / "restored.sqlite")
-            restored.restore(snapshot)
+            restored.restore(snapshot, _operator_receipt(root / "exclusive.sqlite"))
             self.assertEqual(restored.checkpoint()["digest"], snapshot["digest"])
             again = restored.hold_exclusive("gauge")
             self.assertEqual(again["code"], "exclusive_resource_busy")
@@ -101,7 +106,7 @@ class CharterCoordinatorTest(OdspTest):
             del snapshot["exclusives"]
             restored = _open(root / "restored.sqlite")
             with self.assertRaises(ValueError) as caught:
-                restored.restore(snapshot)
+                restored.restore(snapshot, _operator_receipt(root / "source.sqlite"))
             self.assertEqual(str(caught.exception), "checkpoint is missing exclusives")
             restored.close()
 
