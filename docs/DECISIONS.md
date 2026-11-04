@@ -166,6 +166,16 @@ Alternatives: leave the old id on the new bytes.
 
 Reason: a source change without a version bump hides the pin change.
 
+## D19. A configured Postgres failure is a failed test, and the wheel is installed clean
+
+Decision: `tests.test_coordinator` skips Postgres only when `ODSP_POSTGRES_DSN` is unset. A set DSN whose connection or schema init fails the test. The unit workflow also builds a wheel, installs it into a fresh virtualenv with `--no-deps`, and runs `scripts/wheel_smoke.py` with `PYTHONPATH` unset. That smoke loads `pins.json` and `families.json` through `importlib.resources`.
+
+Alternatives: skip when the configured database is down; or treat `PYTHONPATH=src` as the install check.
+
+Reason: a skip on a set DSN can make a green run look like Postgres was exercised. A source-tree import does not prove the packaged data files are installed.
+
+Reversibility: the wheel command can move to a separate CI job without changing the smoke.
+
 ## D16. Bubblewrap is an optional argv, not the instrument sandbox
 
 Decision: `ProcessPolicy` can build a `bwrap --unshare-all` argument list. `resolve` still reports `sandbox: pivot_root`. If `bwrap` is absent, bubblewrap mode raises `bubblewrap_missing`.

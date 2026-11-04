@@ -34,6 +34,9 @@ class WoodpeckerCiTest(OdspTest):
         cantera = 'python -m pip install "cantera==3.2.0"'
         self.assertEqual(runs.count(cantera), 1)
         self.assertEqual(wp.count(cantera), 1)
+        wheel = "rm -rf /tmp/odsp-dist /tmp/odsp-wheel && python -m pip wheel . -w /tmp/odsp-dist --no-deps && python -m venv /tmp/odsp-wheel && /tmp/odsp-wheel/bin/pip install --no-deps /tmp/odsp-dist/*.whl && env -u PYTHONPATH /tmp/odsp-wheel/bin/python scripts/wheel_smoke.py"
+        self.assertEqual(runs.count(wheel), 1)
+        self.assertEqual(wp.count(wheel), 1)
         self.assertIn("cantera==3.2.0", (ROOT / "requirements-test.txt").read_text(encoding="utf-8"))
         self.assertIn('python-version: ["3.12", "3.13"]', ci)
         self.assertIn("python:3.12.12-bookworm@sha256:", wp)

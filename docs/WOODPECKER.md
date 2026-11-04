@@ -2,12 +2,14 @@
 
 GitHub Actions for this repository fails at the account level with `startup_failure`. `.woodpecker.yml` is the self-hosted replacement for the unit job in `.github/workflows/ci.yml`. This repository does not provision a server, an agent, a database, or a paid CI service.
 
-The workflow runs on `push` and `pull_request` whose target branch is `main`. Each matrix leg uses a digest-pinned Python image and the same three commands as the GitHub Actions unit job:
+The workflow runs on `push` and `pull_request` whose target branch is `main`. Each matrix leg uses a digest-pinned Python image and the same unit commands as the GitHub Actions unit job, including cantera and a clean-wheel import:
 
 ```sh
 python -m pip install -r requirements-test.txt
 python -m pip install --target "$HOME/.odsp-pin" "pyproj==3.7.2"
+python -m pip install "cantera==3.2.0"
 ODSP_PYPROJ_PREFIX="$HOME/.odsp-pin" PYTHONPATH=src python -W error::ResourceWarning -m unittest discover -s tests -t .
+rm -rf /tmp/odsp-dist /tmp/odsp-wheel && python -m pip wheel . -w /tmp/odsp-dist --no-deps && python -m venv /tmp/odsp-wheel && /tmp/odsp-wheel/bin/pip install --no-deps /tmp/odsp-dist/*.whl && env -u PYTHONPATH /tmp/odsp-wheel/bin/python scripts/wheel_smoke.py
 ```
 
 `pyproj==3.7.2` is the pin that ships PROJ 9.5.1. The images are `python:3.12.12-bookworm` and `python:3.13.9-bookworm`, each locked to the registry index digest in `.woodpecker.yml`.

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from unittest.mock import patch
 import socket
 import sqlite3
 import subprocess
@@ -160,7 +161,7 @@ class CoordinatorTest(unittest.TestCase):
         try:
             backend = PostgresBackend(dsn, schema=schema)
         except Exception as exc:
-            self.skipTest("BLOCKED postgres unavailable: " + str(exc)[:180])
+            self.fail("Postgres DSN is set but the coordinator could not connect: " + str(exc)[:180])
         name = "pg-" + next(tempfile._get_candidate_names())
         service = Coordinator(backend)
         try:
@@ -240,3 +241,25 @@ class CoordinatorTest(unittest.TestCase):
         finally:
             server.terminate()
             server.wait(timeout=2)
+
+
+class PostgresFailureTest(unittest.TestCase):
+    def test_a_set_dsn_that_cannot_connect_fails_instead_of_skipping(self) -> None:
+        case = CoordinatorTest("test_memory_transport_and_postgres_when_configured")
+        with patch.dict(os.environ, {"ODSP_POSTGRES_DSN": "dbname=odsp_missing host=127.0.0.1"}):
+            with patch("odsp.coordinator.backend.PostgresBackend", side_effect=OSError("down")):
+                result = unittest.TestResult()
+                case.run(result)
+        self.assertEqual(result.skipped, [])
+        self.assertEqual(len(result.failures), 1)
+        self.assertIn("Postgres DSN is set but the coordinator could not connect", result.failures[0][1])
+
+    def test_an_unset_dsn_is_the_only_postgres_skip(self) -> None:
+        case = CoordinatorTest("test_memory_transport_and_postgres_when_configured")
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ODSP_POSTGRES_DSN", None)
+            result = unittest.TestResult()
+            case.run(result)
+        self.assertTrue(result.wasSuccessful())
+        self.assertEqual(len(result.skipped), 1)
+        self.assertIn("BLOCKED ODSP_POSTGRES_DSN is not set", result.skipped[0][1])
