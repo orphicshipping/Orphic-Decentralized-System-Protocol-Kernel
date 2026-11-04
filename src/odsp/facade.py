@@ -44,7 +44,8 @@ from odsp.capability_map import load_families
 from odsp.service_admit import admit_arguments
 from odsp.shape import shape_json
 from odsp.store import JournalError, Store
-from odsp.surface import ATTEMPT_KEY_PATTERN, NOTE_PATTERN, PAGE_LIMIT_MAX, TOOLS
+from odsp.release import current_grade, refuse_if_stale
+from odsp.surface import ATTEMPT_KEY_PATTERN, NOTE_PATTERN, PAGE_LIMIT_MAX, READ_TOOLS, TOOLS
 
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 _ATTEMPT = re.compile(ATTEMPT_KEY_PATTERN)
@@ -66,8 +67,12 @@ class Facade:
             admit_arguments(tool, arguments)
             shape_json(arguments)
             self._require(TOOLS[tool])
+            if tool in READ_TOOLS:
+                self._release_gate(arguments)
             handler = getattr(self, f"_tool_{tool}")
             result = handler(arguments)
+            if tool in READ_TOOLS:
+                result = self._stamp_release(arguments, result)
         except Refusal as refusal:
             self._audit_quietly(
                 kind="refusal",
@@ -103,6 +108,76 @@ class Facade:
     def _require(self, grant: str) -> None:
         if not self.policy.has(grant):
             raise Refusal(MISSING_GRANT, "The bound principal does not hold that grant.")
+
+    def _release_pointer(self, arguments: dict[str, Any]) -> dict[str, Any] | None:
+        from odsp.release import SCOPES
+
+        scope = arguments.get("release_scope")
+        if scope is not None and scope not in SCOPES:
+            raise Refusal(INVALID_ARGUMENT, "Release scope is not a known domain.")
+        if scope is not None:
+            return self.store.active_release(scope)
+        rows = self.store.active_releases()
+        if len(rows) > 1:
+            raise Refusal(INVALID_ARGUMENT, "release_scope is required when more than one release is active.")
+        return rows[0] if rows else None
+
+    def _release_gate(self, arguments: dict[str, Any]) -> None:
+        session = arguments.get("session")
+        if session is not None and (not isinstance(session, str) or not re.fullmatch(ATTEMPT_KEY_PATTERN, session)):
+            raise Refusal(INVALID_ARGUMENT, "session is not a host token.")
+        refuse_if_stale(self.store, session)
+        pointer = self._release_pointer(arguments)
+        if session and pointer is not None:
+            row = self.store.release_session(session)
+            if row is not None and row["status"] == "active" and row["digest"] != pointer["digest"]:
+                raise Refusal(
+                    "release_stale",
+                    "This session is not upgraded to the active release.",
+                    envelope={
+                        "release_id": row["release_id"],
+                        "digest": row["digest"],
+                        "grade": row["grade"],
+                        "activated_at": row["activated_at"],
+                        "successor": pointer["digest"],
+                    },
+                )
+
+    def _stamp_release(self, arguments: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+        pointer = self._release_pointer(arguments)
+        if pointer is None:
+            return result
+        record = self.store.get_release(pointer["digest"])
+        if record is None:
+            return result
+        grade = current_grade(self.store, pointer["digest"])
+        stamped = dict(result)
+        stamped["release_id"] = record["manifest"]["release_id"]
+        stamped["digest"] = pointer["digest"]
+        stamped["grade"] = grade
+        stamped["activated_at"] = pointer["activated_at"]
+        session = arguments.get("session") or ""
+        self.store.record_release_retrieval(
+            principal_id=self.policy.principal_id,
+            session_id=session,
+            digest=pointer["digest"],
+        )
+        for member in record["manifest"]["members"]:
+            self.store.record_release_retrieval(
+                principal_id=self.policy.principal_id,
+                session_id=session,
+                digest=member["digest"],
+            )
+        if session and self.store.release_session(session) is None:
+            self.store.pin_release_session(
+                session_id=session,
+                principal_id=self.policy.principal_id,
+                digest=pointer["digest"],
+                release_id=record["manifest"]["release_id"],
+                grade=grade or "sealed",
+                activated_at=pointer["activated_at"],
+            )
+        return stamped
 
     def _tool_capabilities_list(self, arguments: dict[str, Any]) -> dict[str, Any]:
         pins = pin_index()

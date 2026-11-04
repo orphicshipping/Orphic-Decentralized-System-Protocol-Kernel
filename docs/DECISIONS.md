@@ -186,6 +186,16 @@ Reason: a digest that omits unresolved uncertainty hides the limits of the obser
 
 Reversibility: a later read can stamp this same manifest. The equipment flag stays false.
 
+## D21. Supersede notifies holders the provenance graph marks affected
+
+Decision: a read served from the activation pointer is stamped with `release_id`, `digest`, `grade`, and `activated_at`, and a retrieval row records principal, session, digest, and time. Supersede builds a provenance graph whose decision node is the active release and whose inputs are its members. Holders who retrieved the release or a member the graph connects to that release are written to `release_notices` and the audit journal. Sessions pinned to those digests become stale. Their next read is refused with the successor digest. Recall clears the pointer and uses the same notice path with a null successor. Notices are internal records. They are not sent on the network.
+
+Alternatives: notify only sessions that read the release digest; or silently serve the successor to a pinned session.
+
+Reason: a member digest is part of the release. A session that read that member is affected. Upgrading it in place would hide which digest it held.
+
+Reversibility: the notice table can later feed a transport. This decision does not open one.
+
 ## D16. Bubblewrap is an optional argv, not the instrument sandbox
 
 Decision: `ProcessPolicy` can build a `bwrap --unshare-all` argument list. `resolve` still reports `sandbox: pivot_root`. If `bwrap` is absent, bubblewrap mode raises `bubblewrap_missing`.

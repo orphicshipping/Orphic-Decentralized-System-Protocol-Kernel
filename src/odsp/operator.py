@@ -111,6 +111,17 @@ def main(argv: list[str] | None = None) -> int:
     release_activate.add_argument("--digest", required=True)
     release_activate.add_argument("--minimum-grade", required=True)
 
+    release_supersede = sub.add_parser("release-supersede")
+    release_supersede.add_argument("--policy", required=True)
+    release_supersede.add_argument("--evidence-root", required=True)
+    release_supersede.add_argument("--scope", required=True)
+    release_supersede.add_argument("--digest", required=True)
+
+    release_recall = sub.add_parser("release-recall")
+    release_recall.add_argument("--policy", required=True)
+    release_recall.add_argument("--evidence-root", required=True)
+    release_recall.add_argument("--scope", required=True)
+
     args = parser.parse_args(argv)
     if args.command == "transport-status":
         json.dump(stream_transport_status(), sys.stdout)
@@ -269,6 +280,24 @@ def main(argv: list[str] | None = None) -> int:
                 minimum_grade=args.minimum_grade,
                 actor=policy.principal_id,
             )
+            json.dump(receipt, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "release-supersede":
+            if not policy.has("operator.release_supersede"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot supersede a release.")
+            from odsp.release import supersede
+
+            receipt = supersede(store, scope=args.scope, digest=args.digest, actor=policy.principal_id)
+            json.dump(receipt, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "release-recall":
+            if not policy.has("operator.release_supersede"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot recall a release.")
+            from odsp.release import recall
+
+            receipt = recall(store, scope=args.scope, actor=policy.principal_id)
             json.dump(receipt, sys.stdout)
             sys.stdout.write("\n")
             return 0

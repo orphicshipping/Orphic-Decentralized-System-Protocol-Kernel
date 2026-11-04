@@ -20,6 +20,10 @@ TOOLS: dict[str, str] = {
     "review_status": "review.read",
 }
 
+# Reads name the active release. Writes do not.
+MODEL_WRITE_TOOLS = frozenset({"plan_create", "run_submit", "review_request"})
+READ_TOOLS = frozenset(name for name in TOOLS if name not in MODEL_WRITE_TOOLS)
+
 # Operator CLI only. These cannot be combined with a model grant.
 ADMIT_GRANT = "plan.admit"
 OPERATOR_GRANTS = frozenset(
@@ -33,6 +37,7 @@ OPERATOR_GRANTS = frozenset(
         "operator.release_seal",
         "operator.release_attest",
         "operator.release_activate",
+        "operator.release_supersede",
         "stage.evidence",
         "stage.admit",
         "stage.representation",
@@ -51,18 +56,18 @@ MAX_ARGUMENT_DEPTH = 32
 
 # Arguments the model is allowed to send. Screening still rejects hostile values.
 ALLOWED_ARGUMENTS: dict[str, frozenset[str]] = {
-    "capabilities_list": frozenset(),
-    "evidence_list": frozenset({"kind", "cursor", "limit"}),
-    "evidence_get": frozenset({"evidence_id"}),
-    "capture_inspect": frozenset({"evidence_id", "claimed_digest"}),
-    "artifact_read": frozenset({"kind", "cursor", "limit"}),
-    "observe": frozenset({"evidence_id"}),
+    "capabilities_list": frozenset({"session", "release_scope"}),
+    "evidence_list": frozenset({"kind", "cursor", "limit", "session", "release_scope"}),
+    "evidence_get": frozenset({"evidence_id", "session", "release_scope"}),
+    "capture_inspect": frozenset({"evidence_id", "claimed_digest", "session", "release_scope"}),
+    "artifact_read": frozenset({"kind", "cursor", "limit", "session", "release_scope"}),
+    "observe": frozenset({"evidence_id", "session", "release_scope"}),
     "plan_create": frozenset({"instrument_id", "evidence_ids", "parameters"}),
     "run_submit": frozenset({"plan_id", "attempt_key"}),
-    "run_get": frozenset({"attempt_key"}),
-    "compare": frozenset({"left_id", "right_id"}),
+    "run_get": frozenset({"attempt_key", "session", "release_scope"}),
+    "compare": frozenset({"left_id", "right_id", "session", "release_scope"}),
     "review_request": frozenset({"subject_id", "note"}),
-    "review_status": frozenset({"review_id"}),
+    "review_status": frozenset({"review_id", "session", "release_scope"}),
 }
 
 WRITE_TOOLS = frozenset(

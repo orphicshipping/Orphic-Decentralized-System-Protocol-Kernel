@@ -6,14 +6,19 @@ from __future__ import annotations
 
 
 class Refusal(Exception):
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, envelope: dict[str, object] | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.final = True
+        self.envelope = dict(envelope or {})
 
     def as_dict(self) -> dict[str, object]:
-        return {"final": True, "code": self.code, "message": self.message}
+        body: dict[str, object] = {"final": True, "code": self.code, "message": self.message}
+        for key, value in self.envelope.items():
+            if key not in body:
+                body[key] = value
+        return body
 
 
 MISSING_GRANT = "missing_grant"
@@ -53,3 +58,5 @@ RELEASE_UNSEALED = "release_unsealed"
 RELEASE_GRADE = "release_grade"
 RELEASE_EVIDENCE = "release_evidence"
 RELEASE_VERIFIER = "release_verifier"
+RELEASE_STALE = "release_stale"
+RELEASE_ACTIVE = "release_active"

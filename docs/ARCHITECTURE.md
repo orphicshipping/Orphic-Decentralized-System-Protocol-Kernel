@@ -147,7 +147,8 @@ Scopes are `movement.logistics`, `market.risk`, and `land.legal`. The first fixt
 | J3 GaugeLink | Recorded journal and simulator. A live device is BLOCKED. |
 | J4 Cross-domain held projection | The example material substitution stays held. An authorized join between releases is a later change. |
 | J5 Operator panel | Read-only map, graph, and timeline. The page does not resolve reviews. |
-| Release seal, grade, and activation | `tests/test_release.py` seals the logistics fixture, records the observation envelope and unresolved uncertainty, grades the digest, and writes one activation pointer per scope. `authorizes_equipment` is false. Retrieval stamps, supersession, and joins are later changes. |
+| Release seal, grade, and activation | `tests/test_release.py` seals the logistics fixture with an observation envelope. `authorizes_equipment` is false. |
+| Release stamps and supersession | `tests/test_release_serve.py` stamps every read with the active digest. Supersede uses the provenance graph to notify holders of affected member digests. A pinned session becomes stale and is not upgraded. Recall clears the pointer. Joins are a later change. |
 
 ## Owner decisions and steps
 

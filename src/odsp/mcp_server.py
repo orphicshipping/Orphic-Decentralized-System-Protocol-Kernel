@@ -45,7 +45,7 @@ def _schemas() -> dict[str, dict[str, Any]]:
         "required": [key],
         "properties": {key: digest},
     }
-    return {
+    schemas = {
         "capabilities_list": empty,
         "evidence_list": page,
         "evidence_get": one("evidence_id"),
@@ -123,6 +123,23 @@ def _schemas() -> dict[str, dict[str, Any]]:
         },
         "review_status": one("review_id"),
     }
+    optional = {
+        "session": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,80}$"},
+        "release_scope": {"type": "string", "enum": ["movement.logistics", "market.risk", "land.legal"]},
+    }
+    for name in (
+        "capabilities_list",
+        "evidence_list",
+        "evidence_get",
+        "capture_inspect",
+        "artifact_read",
+        "observe",
+        "run_get",
+        "compare",
+        "review_status",
+    ):
+        schemas[name].setdefault("properties", {}).update(optional)
+    return schemas
 
 
 def tool_descriptors() -> list[dict[str, Any]]:

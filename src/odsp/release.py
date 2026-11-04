@@ -13,11 +13,14 @@ import json
 from typing import Any
 
 from odsp.canonical import digest_of
+from odsp.provenance_graph import affected, graph_from_records
 from odsp.refusals import (
     ACTUATION_FORBIDDEN,
     INVALID_ARGUMENT,
+    RELEASE_ACTIVE,
     RELEASE_EVIDENCE,
     RELEASE_GRADE,
+    RELEASE_STALE,
     RELEASE_UNSEALED,
     RELEASE_VERIFIER,
     Refusal,
@@ -253,6 +256,10 @@ def activate(store: Store, *, scope: str, digest: str, minimum_grade: str, actor
     held = current_grade(store, digest)
     if held is None or grade_rank(held) < grade_rank(minimum_grade):
         raise Refusal(RELEASE_GRADE, "Activation requires the release to meet the minimum grade.")
+    current = store.active_release(scope)
+    if current is not None and current["digest"] != digest:
+        raise Refusal(RELEASE_ACTIVE, "An active release is replaced only by supersede.")
+
     def change() -> dict[str, Any]:
         activated_at = store.activate_release(scope=scope, digest=digest, minimum_grade=minimum_grade, commit=False)
         return {
@@ -286,3 +293,133 @@ def _verification_covers_release(store: Store, evidence_digest: str, release_dig
         return False
     body = record.get("body") if isinstance(record, dict) else None
     return isinstance(body, dict) and body.get("release_digest") == release_digest
+
+
+def affected_digests(manifest: dict[str, Any], release_digest: str) -> set[str]:
+    """Release digest plus member digests the provenance graph connects to it."""
+    members = [member["digest"] for member in manifest["members"]]
+    records = [
+        {
+            "identity": member["digest"],
+            "kind": "observation" if member["role"] == "evidence" else "result",
+            "inputs": [],
+        }
+        for member in manifest["members"]
+    ]
+    records.append({"identity": release_digest, "kind": "decision", "inputs": members})
+    graph = graph_from_records(records)
+    found = {release_digest}
+    for member in members:
+        hit = affected(graph, member)
+        if release_digest in hit:
+            found.add(member)
+            found.update(hit)
+    return found
+
+
+def _notify_holders(store: Store, *, actor: str, digests: set[str], successor: str | None, kind: str) -> None:
+    holders = store.retrieval_holders(digests)
+    seen: set[tuple[str, str]] = set()
+    for holder in holders:
+        key = (holder["principal_id"], holder["session_id"])
+        if key in seen:
+            continue
+        seen.add(key)
+        store.put_release_notice(
+            principal_id=holder["principal_id"],
+            session_id=holder["session_id"],
+            digest=holder["digest"],
+            successor=successor,
+            kind=kind,
+        )
+        store.audit(
+            principal_id=actor,
+            kind="release",
+            tool="operator.release_notify",
+            code=None,
+            subject_digest=holder["digest"],
+            detail={
+                "phase": kind,
+                "holder": holder["principal_id"],
+                "session": holder["session_id"],
+                "successor": successor,
+            },
+        )
+    for _principal, session_id in seen:
+        if session_id:
+            row = store.release_session(session_id)
+            if row is not None and row["digest"] in digests:
+                store.mark_release_sessions_stale(row["digest"], successor)
+
+
+def supersede(store: Store, *, scope: str, digest: str, actor: str) -> dict[str, Any]:
+    current = store.active_release(scope)
+    if current is None:
+        raise Refusal(RELEASE_UNSEALED, "Supersession requires an active release.")
+    record = store.get_release(digest)
+    if record is None or record["scope"] != scope:
+        raise Refusal(RELEASE_UNSEALED, "Supersession requires a sealed release for that scope.")
+    if record["manifest"].get("predecessor") != current["digest"]:
+        raise Refusal(RELEASE_EVIDENCE, "The successor predecessor must be the active digest.")
+    held = current_grade(store, digest)
+    if held is None or grade_rank(held) < grade_rank(current["minimum_grade"]):
+        raise Refusal(RELEASE_GRADE, "Supersession requires the successor to meet the active minimum grade.")
+    previous = store.get_release(current["digest"])
+    assert previous is not None
+    digests = affected_digests(previous["manifest"], current["digest"])
+    store.audit(
+        principal_id=actor,
+        kind="release",
+        tool="operator.release_supersede",
+        code=None,
+        subject_digest=digest,
+        detail={"phase": "supersede", "predecessor": current["digest"], "scope": scope},
+    )
+    _notify_holders(store, actor=actor, digests=digests, successor=digest, kind="supersede")
+    activated_at = store.activate_release(scope=scope, digest=digest, minimum_grade=current["minimum_grade"])
+    return {
+        "scope": scope,
+        "digest": digest,
+        "predecessor": current["digest"],
+        "grade": held,
+        "activated_at": activated_at,
+        "authorizes_equipment": False,
+    }
+
+
+def recall(store: Store, *, scope: str, actor: str) -> dict[str, Any]:
+    current = store.active_release(scope)
+    if current is None:
+        raise Refusal(RELEASE_UNSEALED, "Recall requires an active release.")
+    record = store.get_release(current["digest"])
+    assert record is not None
+    digests = affected_digests(record["manifest"], current["digest"])
+    store.audit(
+        principal_id=actor,
+        kind="release",
+        tool="operator.release_supersede",
+        code=None,
+        subject_digest=current["digest"],
+        detail={"phase": "recall", "scope": scope},
+    )
+    _notify_holders(store, actor=actor, digests=digests, successor=None, kind="recall")
+    store.clear_activation(scope)
+    return {"scope": scope, "digest": current["digest"], "successor": None, "authorizes_equipment": False}
+
+
+def stale_envelope(row: dict[str, Any]) -> dict[str, object]:
+    return {
+        "release_id": row["release_id"],
+        "digest": row["digest"],
+        "grade": row["grade"],
+        "activated_at": row["activated_at"],
+        "successor": row["successor"],
+    }
+
+
+def refuse_if_stale(store: Store, session_id: str | None) -> None:
+    if not session_id:
+        return
+    row = store.release_session(session_id)
+    if row is not None and row["status"] == "stale":
+        raise Refusal(RELEASE_STALE, "This session is pinned to a superseded release.", envelope=stale_envelope(row))

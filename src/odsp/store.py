@@ -240,6 +240,31 @@ class Store:
                 minimum_grade TEXT NOT NULL,
                 activated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS release_retrievals (
+                principal_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                retrieved_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS release_sessions (
+                session_id TEXT PRIMARY KEY,
+                principal_id TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                release_id TEXT NOT NULL,
+                grade TEXT NOT NULL,
+                activated_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                successor TEXT
+            );
+            CREATE TABLE IF NOT EXISTS release_notices (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                principal_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                successor TEXT,
+                kind TEXT NOT NULL,
+                recorded_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS audit (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts TEXT NOT NULL,
@@ -1303,4 +1328,100 @@ class Store:
                 (scope,),
             ).fetchone()
         return None if row is None else dict(row)
+
+    def active_releases(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT scope, digest, minimum_grade, activated_at FROM release_activation ORDER BY scope"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def clear_activation(self, scope: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM release_activation WHERE scope = ?", (scope,))
+            self._db.commit()
+
+    def record_release_retrieval(self, *, principal_id: str, session_id: str, digest: str) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO release_retrievals (principal_id, session_id, digest, retrieved_at) VALUES (?, ?, ?, ?)",
+                (principal_id, session_id, digest, _now()),
+            )
+            self._db.commit()
+
+    def release_session(self, session_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM release_sessions WHERE session_id = ?", (session_id,)).fetchone()
+        return None if row is None else dict(row)
+
+    def pin_release_session(
+        self,
+        *,
+        session_id: str,
+        principal_id: str,
+        digest: str,
+        release_id: str,
+        grade: str,
+        activated_at: str,
+    ) -> None:
+        with self._lock:
+            self._db.execute(
+                """
+                INSERT INTO release_sessions
+                    (session_id, principal_id, digest, release_id, grade, activated_at, status, successor)
+                VALUES (?, ?, ?, ?, ?, ?, 'active', NULL)
+                """,
+                (session_id, principal_id, digest, release_id, grade, activated_at),
+            )
+            self._db.commit()
+
+    def mark_release_sessions_stale(self, digest: str, successor: str | None) -> None:
+        with self._lock:
+            self._db.execute(
+                "UPDATE release_sessions SET status = 'stale', successor = ? WHERE digest = ? AND status = 'active'",
+                (successor, digest),
+            )
+            self._db.commit()
+
+    def retrieval_holders(self, digests: set[str]) -> list[dict[str, str]]:
+        if not digests:
+            return []
+        marks = ",".join("?" for _ in digests)
+        with self._lock:
+            rows = self._db.execute(
+                f"""
+                SELECT DISTINCT principal_id, session_id, digest
+                FROM release_retrievals WHERE digest IN ({marks})
+                ORDER BY principal_id, session_id, digest
+                """,
+                tuple(sorted(digests)),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def put_release_notice(
+        self,
+        *,
+        principal_id: str,
+        session_id: str,
+        digest: str,
+        successor: str | None,
+        kind: str,
+    ) -> None:
+        with self._lock:
+            self._db.execute(
+                """
+                INSERT INTO release_notices
+                    (principal_id, session_id, digest, successor, kind, recorded_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (principal_id, session_id, digest, successor, kind, _now()),
+            )
+            self._db.commit()
+
+    def release_notices(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT principal_id, session_id, digest, successor, kind FROM release_notices ORDER BY seq"
+            ).fetchall()
+        return [dict(row) for row in rows]
 
