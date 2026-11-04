@@ -298,3 +298,20 @@ class ResumeBindingTest(unittest.TestCase):
             self.assertEqual(stored["status"], "failed")
             self.assertNotIn("receipt", stored)
             lost.close()
+
+    def test_submit_raises_and_resume_returns_the_same_conflict_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = _sqlite(Path(tmp) / "job.sqlite")
+            service.submit("measure", ARGUMENTS, "job-1")
+            before = self._counts(service)
+            with self.assertRaises(ValueError) as caught:
+                service.submit("other", ARGUMENTS, "job-1")
+            self.assertEqual(str(caught.exception), "idempotency_key_conflict")
+            refused = service.resume("job-1", "other", ARGUMENTS)
+            self.assertEqual(
+                refused,
+                {"status": "refused", "code": "idempotency_key_conflict", "authorizes_execution": False},
+            )
+            self.assertEqual(self._counts(service), before)
+            self.assertEqual(int(service.backend.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]), 1)
+            service.close()
