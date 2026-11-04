@@ -26,10 +26,12 @@ class ExternalPinTest(OdspTest):
         self.assertTrue(all(item["flagged"] is True for item in renamed.values()))
         self.assertNotIn("Repository not found", files("odsp").joinpath("rs_operations.py").read_text(encoding="utf-8"))
         reconcile = next(item for item in raw["instruments"] if item["name"] == "geo.control_reconcile")
-        self.assertEqual(reconcile["id"], "geo.control_reconcile@1.0.0")
+        self.assertEqual(reconcile["id"], "geo.control_reconcile@1.0.1")
+        self.assertEqual(reconcile["version"], "1.0.1")
+        self.assertTrue(reconcile["flagged"])
         self.assertEqual(
             reconcile["source_sha256"],
-            "c87a19c1c9535abc2cf6917628231c355f1dc6227745d1a8c7e150a179e3594b",
+            "a69aa21e035555fe167428c8aaa34c49e63876321c51b7b551023f763554e522",
         )
 
         calibrated = calibrate_linear(

@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Orphic Systems
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Pinned instrument geo.control_reconcile@1.0.0.
+"""Pinned instrument geo.control_reconcile@1.0.1.
 
 FLAGGED pin. Horizontal residual r and covariance C = C_survey + C_control
 give chi-square r^T C^{-1} r with 2 degrees of freedom. The critical value is
@@ -29,7 +29,7 @@ except ImportError:
     canonical_bytes = _canonical.canonical_bytes
     digest_of = _canonical.digest_of
 
-INSTRUMENT_ID = "geo.control_reconcile@1.0.0"
+INSTRUMENT_ID = "geo.control_reconcile@1.0.1"
 
 
 def chi_square_survival(x: float, df: int) -> float:

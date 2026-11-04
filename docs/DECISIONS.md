@@ -158,6 +158,14 @@ Alternatives: keep the old 404 strings; or copy `056dd42` into a local-frame fie
 
 Reason: the mirrors supply calibration, sensitivity, and the RS worker. They do not supply the local-frame bytes.
 
+## D18. control_reconcile is @1.0.1
+
+Decision: bump `geo.control_reconcile` from `@1.0.0` to `@1.0.1` and flag it. main `6b10607` pinned source `b4d061cf3dab86b29fb48f649fbc9673a6d44314821ce37c6042ecec00a283f6`. This head's source is `a69aa21e035555fe167428c8aaa34c49e63876321c51b7b551023f763554e522`. The result adds `aggregate_chi_square`, `aggregate_degrees_of_freedom`, and `aggregate_critical`. The seven-file FrameMapper supplement (`src/lib/geo.ts`, `src/lib/spatial/*`, `docs/MANUFACTURING_FRAME.md`) names no GSC local-frame revision, so that pin stays an owner input.
+
+Alternatives: leave the old id on the new bytes.
+
+Reason: a source change without a version bump hides the pin change.
+
 ## D16. Bubblewrap is an optional argv, not the instrument sandbox
 
 Decision: `ProcessPolicy` can build a `bwrap --unshare-all` argument list. `resolve` still reports `sandbox: pivot_root`. If `bwrap` is absent, bubblewrap mode raises `bubblewrap_missing`.

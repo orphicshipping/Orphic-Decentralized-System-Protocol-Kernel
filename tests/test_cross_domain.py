@@ -10,7 +10,7 @@ _SCENE = "geo.scene_control@1.0.0"
 _INSTRUMENTS = [
     "physical.covariance_propagate@1.0.1",
     "geo.crs_reproject@1.0.0",
-    "geo.control_reconcile@1.0.0",
+    "geo.control_reconcile@1.0.1",
     "geo.epoch_change@1.0.0",
     "geo.band_index@1.0.0",
     "geo.cloud_qa@1.0.0",

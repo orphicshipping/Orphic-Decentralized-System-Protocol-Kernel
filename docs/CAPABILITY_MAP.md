@@ -4,7 +4,7 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 
 ## Counts
 
-- IMPLEMENTED-LOCAL: 12
+- IMPLEMENTED-LOCAL: 13
 - OUT-OF-SCOPE: 4
 - QUALIFIED: 3
 - SPECIFIED: 7
@@ -18,6 +18,7 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 
 ### Geographic and remote sensing
 
+- `geo.control_reconcile` — IMPLEMENTED-LOCAL. Evidence: geo.control_reconcile@1.0.1 flagged; tests/test_geo.py aggregate chi-square; main @1.0.0 was b4d061cf. Pilot: `src/ciw/fluid_experiment_statistics.py`.
 - `geo.crs_reproject` — IMPLEMENTED-LOCAL. Evidence: tests/test_geo.py Web Mercator vector; CI startup_failure is an owner account block, so this is not a green-CI receipt. Pilot: `src/ciw/spatial_records.py`.
 - `geo.radiometry` — QUALIFIED. Evidence: tests/test_w3_ports.py Planck 9.924033330070701 at 7faa109. Pilot: `src/net_geomatics/radiometry.py`.
 - `geo.rs_worker` — IMPLEMENTED-LOCAL. Evidence: tests/test_external_pins.py synthetic window mean 6/13; COG byte IO not executed. Pilot: `src/ciw/rs_operations.py`.

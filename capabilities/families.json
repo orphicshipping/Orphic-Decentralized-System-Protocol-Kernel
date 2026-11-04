@@ -25,6 +25,12 @@
       "name": "Geographic and remote sensing",
       "capabilities": [
         {
+          "id": "geo.control_reconcile",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "geo.control_reconcile@1.0.1 flagged; tests/test_geo.py aggregate chi-square; main @1.0.0 was b4d061cf",
+          "pilot_source": "src/ciw/fluid_experiment_statistics.py"
+        },
+        {
           "id": "geo.crs_reproject",
           "status": "IMPLEMENTED-LOCAL",
           "evidence": "tests/test_geo.py Web Mercator vector; CI startup_failure is an owner account block, so this is not a green-CI receipt",
