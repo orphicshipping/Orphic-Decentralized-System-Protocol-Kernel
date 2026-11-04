@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
+from odsp.operator import main
 from odsp.refusals import RECOVERY_HOLD
 from odsp.store import Store
 from tests.support import CAPTURE, REPO, OdspTest
@@ -101,3 +103,22 @@ class OperatorDurabilityTest(OdspTest):
         self.assertEqual(retained, 2)
         html = output.read_text(encoding="utf-8")
         self.assertNotIn("<form", html)
+
+    def test_operator_main_closes_the_store(self) -> None:
+        world = self.world(grants=["capabilities.list"])
+        created: list[Store] = []
+        original = Store.__init__
+
+        def remember(store: Store, root: Path) -> None:
+            original(store, root)
+            created.append(store)
+
+        Store.__init__ = remember  # type: ignore[method-assign]
+        try:
+            code = main(["audit", "--policy", str(world.policy_path), "--evidence-root", str(world.store.root)])
+        finally:
+            Store.__init__ = original  # type: ignore[method-assign]
+        self.assertEqual(code, 0)
+        self.assertEqual(len(created), 1)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            created[0]._db.execute("SELECT 1")
