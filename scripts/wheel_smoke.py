@@ -6,7 +6,9 @@ from __future__ import annotations
 
 from importlib.resources import files
 
+import odsp.coordinator
 from odsp.capability_map import load_families
+from odsp.coordinator.service import Coordinator
 from odsp.pins import pin_index
 
 
@@ -20,6 +22,8 @@ def main() -> None:
         raise SystemExit("pin index did not load")
     if len(load_families()["families"]) != 10:
         raise SystemExit("families did not load")
+    if odsp.coordinator.__name__ != "odsp.coordinator" or Coordinator.__name__ != "Coordinator":
+        raise SystemExit("coordinator service did not import")
     print("odsp wheel smoke ok")
 
 
