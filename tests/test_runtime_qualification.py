@@ -52,7 +52,7 @@ def observe() -> dict[str, object]:
 
 
 class RuntimeQualificationTest(OdspTest):
-    def test_cantera_and_julia_are_observed_or_explicitly_blocked(self) -> None:
+    def test_cantera_is_observed_or_explicitly_blocked(self) -> None:
         live = observe()
         stored = json.loads(_RECEIPT.read_text(encoding="utf-8"))
         cantera = live["cantera"]
@@ -61,6 +61,10 @@ class RuntimeQualificationTest(OdspTest):
             self.skipTest("BLOCKED cantera==3.2.0 is not installed")
         self.assertEqual(cantera["observed_version"], "3.2.0")
         self.assertEqual(cantera["observed_version"], stored["cantera"]["observed_version"])
+
+    def test_julia_is_observed_or_explicitly_blocked(self) -> None:
+        live = observe()
+        stored = json.loads(_RECEIPT.read_text(encoding="utf-8"))
         julia = live["julia"]
         assert isinstance(julia, dict)
         if julia["status"] == "BLOCKED":
