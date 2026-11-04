@@ -29,3 +29,30 @@ jobs:
         run: python -m pip install --target "$HOME/.odsp-pin" "pyproj==3.7.2"
       - name: Unit suite
         run: ODSP_PYPROJ_PREFIX="$HOME/.odsp-pin" PYTHONPATH=src python -W error::ResourceWarning -m unittest discover -s tests -t .
+  coordinator:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: odsp
+          POSTGRES_PASSWORD: odsp
+          POSTGRES_DB: odsp_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U odsp -d odsp_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test dependencies
+        run: python -m pip install -r requirements-test.txt
+      - name: Coordinator against local Postgres
+        env:
+          ODSP_POSTGRES_DSN: dbname=odsp_test user=odsp password=odsp host=127.0.0.1
+        run: PYTHONPATH=src python -W error::ResourceWarning -m unittest tests.test_coordinator -q
