@@ -12,7 +12,9 @@ from odsp.canonical import sha256_digest
 from odsp.coordinator.backend import SqliteBackend
 from odsp.coordinator.service import Coordinator
 from odsp.operator import main
-from odsp.refusals import MISSING_GRANT, STORE_UNSAFE, Refusal
+from odsp.policy import load_policy
+from odsp.refusals import DECISION_FORBIDDEN, MISSING_GRANT, RECOVERY_HOLD, STORE_UNSAFE, Refusal
+from odsp.stages import prepare_stage
 from odsp.store import Store
 from tests.support import CAPTURE, OdspTest
 
@@ -348,3 +350,129 @@ class MutationCheckTest(OdspTest):
         policy = load_policy(operator.policy_path)
         self.assertTrue(policy.has("operator.decision"))
         self.assertTrue(any(row["stage"] == "decision" for row in model.store.list_stages()))
+
+    def test_non_owner_without_review_resolve_cannot_resolve(self) -> None:
+        owner = self.world(grants=["review.request"])
+        evidence_id = owner.store.retain_observation(CAPTURE, operator_id="operator.local")["digest"]
+        review = owner.facade.call("review_request", {"subject_id": evidence_id, "note": "hold"})
+        stranger = self.world(
+            "model.other",
+            grants=["review.request"],
+            store=owner.store,
+            root=owner.root,
+        )
+        self.assertNotEqual(stranger.facade.policy.principal_id, owner.store.review_owner(review["review_id"]))
+        self.assertFalse(stranger.facade.policy.has("operator.review_resolve"))
+        before = [
+            event for event in owner.store.audit_events() if event["detail"].get("phase") == "before_resolve"
+        ]
+        with self.assertRaises(Refusal) as caught:
+            stranger.facade.resolve_review(review["review_id"], "accepted", "other attempt")
+        self.assertEqual(caught.exception.code, MISSING_GRANT)
+        self.assertEqual(owner.store.get_review(review["review_id"], "model.survey")["status"], "pending")
+        after = [
+            event for event in owner.store.audit_events() if event["detail"].get("phase") == "before_resolve"
+        ]
+        self.assertEqual(after, before)
+        self.assertFalse(any(event["tool"] == "operator.review_resolve" and event["code"] is None for event in after))
+
+    def test_decide_cli_refuses_before_the_store_when_the_grant_is_missing(self) -> None:
+        clerk = self.world("operator.clerk", grants=["stage.result"])
+        body = clerk.root / "decision.json"
+        body.write_text('{"schema":"odsp.decision.v1","record_type":"decision","choice":"hold"}', encoding="utf-8")
+        reached: list[str] = []
+        original = Store.retain_stage
+
+        def wrapper(self, stage, *args, **kwargs):
+            reached.append(stage)
+            return original(self, stage, *args, **kwargs)
+
+        Store.retain_stage = wrapper  # type: ignore[method-assign]
+        try:
+            code = main(
+                [
+                    "decide",
+                    "--policy",
+                    str(clerk.policy_path),
+                    "--evidence-root",
+                    str(clerk.store.root),
+                    "--entity-id",
+                    "entity-1",
+                    "--body",
+                    str(body),
+                    "--cited-result",
+                    "sha256:" + "ab" * 32,
+                    "--cited-verification",
+                    "sha256:" + "cd" * 32,
+                ]
+            )
+        finally:
+            Store.retain_stage = original  # type: ignore[method-assign]
+        self.assertEqual(code, 2)
+        self.assertEqual(reached, [])
+        self.assertFalse(any(row["stage"] == "decision" for row in clerk.store.list_stages()))
+
+    def test_store_refuses_a_decision_when_the_loaded_policy_lacks_the_grant(self) -> None:
+        world = self.world(grants=["capabilities.list"])
+        result = world.store.retain_stage(
+            "result",
+            "entity-1",
+            {"schema": "odsp.computation_result.v1", "record_type": "result", "value": 1},
+            actor="operator.local",
+            grants={"stage.result", "stage.verification"},
+        )
+        verification = world.store.retain_stage(
+            "verification",
+            "entity-1",
+            {"schema": "odsp.verification.v1", "record_type": "verification", "outcome": "held"},
+            actor="operator.local",
+            grants={"stage.result", "stage.verification"},
+        )
+        clerk = self.world("operator.clerk", grants=["stage.result"], store=world.store, root=world.root)
+        policy = load_policy(clerk.policy_path)
+        self.assertFalse(policy.has("operator.decision"))
+        with self.assertRaises(Refusal) as caught:
+            world.store.retain_stage(
+                "decision",
+                "entity-1",
+                {"schema": "odsp.decision.v1", "record_type": "decision", "choice": "hold"},
+                actor=policy.principal_id,
+                grants={"operator.decision"},
+                policy=policy,
+                cited_results=[result["identity"]],
+                cited_verifications=[verification["identity"]],
+            )
+        self.assertEqual(caught.exception.code, DECISION_FORBIDDEN)
+        self.assertEqual(caught.exception.message, "A decision is written by a loaded operator policy.")
+        self.assertFalse(any(row["stage"] == "decision" for row in world.store.list_stages()))
+
+    def test_prepare_stage_refuses_a_decision_without_the_grant(self) -> None:
+        with self.assertRaises(Refusal) as caught:
+            prepare_stage(
+                "decision",
+                "entity-1",
+                {"schema": "odsp.decision.v1", "record_type": "decision", "choice": "hold"},
+                actor="operator.clerk",
+                grants={"stage.result"},
+                cited_results=["sha256:" + "ab" * 32],
+                cited_verifications=["sha256:" + "cd" * 32],
+            )
+        self.assertEqual(caught.exception.code, DECISION_FORBIDDEN)
+
+    def test_release_refuses_a_run_that_is_not_held(self) -> None:
+        world = self.world(grants=["capabilities.list"])
+        plan = "sha256:" + "ef" * 32
+        mode, created = world.store.claim_run(attempt_key="still-claimed", plan_digest=plan, principal_id="model.survey")
+        self.assertEqual(mode, "execute")
+        before = [event for event in world.store.audit_events() if event["detail"].get("phase") == "before_release"]
+        with self.assertRaises(Refusal) as caught:
+            world.store.release_recovery("still-claimed", actor="operator.duty")
+        self.assertEqual(caught.exception.code, RECOVERY_HOLD)
+        row = world.store.get_run("still-claimed")
+        self.assertIsNotNone(row)
+        assert row is not None
+        self.assertEqual(row["status"], "claimed")
+        self.assertEqual(row["principal_id"], "model.survey")
+        self.assertEqual(row["created_at"], created)
+        after = [event for event in world.store.audit_events() if event["detail"].get("phase") == "before_release"]
+        self.assertEqual(after, before)
