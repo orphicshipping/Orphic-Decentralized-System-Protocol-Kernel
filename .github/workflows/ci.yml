@@ -28,6 +28,4 @@ jobs:
       - name: Pinned pyproj 3.7.2
         run: python -m pip install --target "$HOME/.odsp-pin" "pyproj==3.7.2"
       - name: Unit suite
-        env:
-          ODSP_PYPROJ_PREFIX: ${{ runner.home }}/.odsp-pin
-        run: PYTHONPATH=src python -W error::ResourceWarning -m unittest discover -s tests -t .
+        run: ODSP_PYPROJ_PREFIX="$HOME/.odsp-pin" PYTHONPATH=src python -W error::ResourceWarning -m unittest discover -s tests -t .
