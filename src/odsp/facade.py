@@ -50,6 +50,7 @@ from odsp.refusals import (
     Refusal,
 )
 from odsp.screening import screen_arguments, screen_tool_name
+from odsp.capability_map import load_families
 from odsp.service_admit import admit_arguments
 from odsp.shape import shape_json
 from odsp.store import JournalError, Store
@@ -128,7 +129,8 @@ class Facade:
                     "origin": "internal",
                 }
             )
-        return {"principal_id": self.policy.principal_id, "instruments": instruments}
+        families = load_families()["families"]
+        return {"principal_id": self.policy.principal_id, "instruments": instruments, "families": families}
 
     def _tool_evidence_list(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return self._page(arguments)
