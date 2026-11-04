@@ -59,3 +59,23 @@ Alternatives: port all of `earth_observation.py` and `rs_operations.py` and bloc
 Reason: those modules need the external provider at `056dd42cce3131d772273aa41ad232e79ac3e729`, which is not in this environment. The NDVI formula and the ASCII PLY reader do not.
 
 Reversibility: the instruments are separate pinned files.
+
+## D7. Physical calibration status is ported; the RCI runtime is BLOCKED
+
+Decision: port `calibration_status` only. Do not clone or execute RCI at `f863bdd69d49224e0cdc871943bbb052e5b0a975`.
+
+Alternatives: vendor the external metrology adapter; or skip the status function.
+
+Reason: the function is pure and in the mirror. The adapter repository is not. Prerequisite for execution: a read-only checkout of that pin in this environment.
+
+Reversibility: an adapter can be registered later without changing the status function.
+
+## D8. Cycle assessment stays a gap
+
+Decision: do not invent a cycle-assessment module.
+
+Alternatives: build one from residual norms without a published vector.
+
+Reason: the extraction map found no `src/` module and no reference vector. A statistic without a vector would be an invented expected value.
+
+Reversibility: add the module when a vector exists.
