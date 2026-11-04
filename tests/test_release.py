@@ -613,3 +613,55 @@ class ReleaseManifestTest(OdspTest):
             world.store._append_jsonl = original  # type: ignore[method-assign]
         self.assertIsNone(world.store.active_release("movement.logistics"))
         self.assertFalse(any(event["tool"] == "operator.release_activate" for event in world.store.audit_events()))
+
+    def test_seal_attest_and_activate_fail_when_the_other_commit_comes_first(self) -> None:
+        member, world = self._member()
+        body = _body(member)
+
+        def fail(_event: dict) -> int:
+            raise OSError("disk full")
+
+        world.store._db.execute(
+            "CREATE TRIGGER deny_release BEFORE INSERT ON releases BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        try:
+            with self.assertRaises(Exception):
+                seal(world.store, body, actor="operator.release")
+        finally:
+            world.store._db.execute("DROP TRIGGER deny_release")
+        self.assertEqual(int(world.store._db.execute("SELECT COUNT(*) FROM releases").fetchone()[0]), 0)
+        self.assertFalse(any(event["tool"] == "operator.release_seal" for event in world.store.audit_events()))
+
+        sealed = seal(world.store, body, actor="operator.release")
+        original = world.store._append_jsonl
+        world.store._append_jsonl = fail  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Exception):
+                attest(
+                    world.store,
+                    digest=sealed["digest"],
+                    grade="attested",
+                    evidence_digest=member,
+                    actor="operator.release",
+                )
+        finally:
+            world.store._append_jsonl = original  # type: ignore[method-assign]
+        self.assertEqual(current_grade(world.store, sealed["digest"]), "sealed")
+        self.assertFalse(any(event["tool"] == "operator.release_attest" for event in world.store.audit_events()))
+
+        world.store._db.execute(
+            "CREATE TRIGGER deny_pointer BEFORE INSERT ON release_activation BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        try:
+            with self.assertRaises(Exception):
+                activate(
+                    world.store,
+                    scope="movement.logistics",
+                    digest=sealed["digest"],
+                    minimum_grade="sealed",
+                    actor="operator.release",
+                )
+        finally:
+            world.store._db.execute("DROP TRIGGER deny_pointer")
+        self.assertIsNone(world.store.active_release("movement.logistics"))
+        self.assertFalse(any(event["tool"] == "operator.release_activate" for event in world.store.audit_events()))

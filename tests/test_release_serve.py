@@ -20,7 +20,8 @@ from odsp.refusals import (
     Refusal,
 )
 from odsp.release import activate, affected_digests, attest, clear_stale_principal, recall, refuse_if_stale, seal, supersede
-from odsp.store import JournalError
+from odsp.policy import load_policy
+from odsp.store import JournalError, Store
 from odsp.surface import READ_TOOLS, TOOLS
 from tests.support import CAPTURE, OdspTest, write_policy
 from tests.test_release import _body, _catalog
@@ -804,6 +805,7 @@ class ReleaseServeTest(OdspTest):
         before = [event for event in world.store.audit_events() if event["tool"] == "operator.release_session_clear"]
         with self.assertRaises(Refusal) as unknown:
             clear_stale_principal(world.store, "holder.missing", actor="operator.release")
+        self.assertEqual(unknown.exception.code, RELEASE_STALE)
         self.assertEqual(unknown.exception.message, "That principal has no stale release session.")
         self.assertEqual(
             [event for event in world.store.audit_events() if event["tool"] == "operator.release_session_clear"],
@@ -889,3 +891,232 @@ class ReleaseServeTest(OdspTest):
             world.store._db.execute("DROP TRIGGER deny_session")
         self.assertEqual(world.store.release_session("clear-me")["status"], "stale")
         self.assertFalse(any(event["tool"] == "operator.release_session_clear" for event in world.store.audit_events()))
+
+    def _verify(self, world, digest: str) -> None:
+        policy = load_policy(
+            write_policy(
+                world.root,
+                "operator.verify",
+                ["operator.release_attest", "stage.verification"],
+                instruments=["logistics.operational_records@1.0.0"],
+            )
+        )
+        identity = world.store.retain_stage(
+            "verification",
+            "caravan-fixture",
+            {
+                "schema": "odsp.stage_body.v1",
+                "record_type": "verification",
+                "note": "separate principal",
+                "release_digest": digest,
+            },
+            actor=policy.principal_id,
+            grants=policy.grants,
+        )["identity"]
+        attest(
+            world.store,
+            digest=digest,
+            grade="independently_verified",
+            evidence_digest=identity,
+            actor=policy.principal_id,
+        )
+
+    def _arm_other_connection(self, store, action):
+        """Run action on the other connection in the gap before this store's write."""
+        real = store._commit_with_audit
+        state = {"armed": True}
+
+        def wrapped(*args, **kwargs):
+            if state["armed"]:
+                state["armed"] = False
+                action()
+            return real(*args, **kwargs)
+
+        store._commit_with_audit = wrapped  # type: ignore[method-assign]
+        return real
+
+    def test_supersede_rechecks_the_pointer_on_a_second_connection(self) -> None:
+        world, member, sealed, *_rest = self._activate()
+        other = Store(world.store.root)
+        moved = self._successor(world, member, sealed)
+        third = _body(member, limits=["third release"])
+        third["predecessor"] = sealed["digest"]
+        rival = seal(world.store, third, actor="operator.release")
+        real = self._arm_other_connection(
+            world.store,
+            lambda: supersede(
+                other, scope="movement.logistics", digest=moved["digest"], actor="operator.release"
+            ),
+        )
+        try:
+            with self.assertRaises(Refusal) as raced:
+                supersede(world.store, scope="movement.logistics", digest=rival["digest"], actor="operator.release")
+        finally:
+            world.store._commit_with_audit = real  # type: ignore[method-assign]
+            other.close()
+        self.assertEqual(raced.exception.code, RELEASE_ACTIVE)
+        self.assertEqual(raced.exception.message, "The active release changed before the write.")
+        pointer = world.store.active_release("movement.logistics")
+        assert pointer is not None
+        self.assertEqual(pointer["digest"], moved["digest"])
+        self.assertIsNone(world.store.release_closed(moved["digest"]))
+        self.assertEqual(world.store.release_closed(sealed["digest"]), "superseded")
+        later = _body(member, limits=["after the race"])
+        later["predecessor"] = moved["digest"]
+        follow = seal(world.store, later, actor="operator.release")
+        decoy = "sha256:" + "ab" * 32
+        other = Store(world.store.root)
+
+        def move_pointer() -> None:
+            other._db.execute(
+                "UPDATE release_activation SET digest = ? WHERE scope = ?",
+                (decoy, "movement.logistics"),
+            )
+
+        real = self._arm_other_connection(world.store, move_pointer)
+        try:
+            with self.assertRaises(Refusal) as moved_pointer:
+                supersede(world.store, scope="movement.logistics", digest=follow["digest"], actor="operator.release")
+        finally:
+            world.store._commit_with_audit = real  # type: ignore[method-assign]
+        self.assertEqual(moved_pointer.exception.message, "The active release changed before the write.")
+        self.assertEqual(world.store.active_release("movement.logistics")["digest"], decoy)
+        self.assertIsNone(world.store.release_closed(moved["digest"]))
+        other._db.execute(
+            "UPDATE release_activation SET digest = ? WHERE scope = ?",
+            (moved["digest"], "movement.logistics"),
+        )
+        other.close()
+        again = _body(member, limits=["status changed under the same pointer"])
+        again["predecessor"] = moved["digest"]
+        same_pointer = seal(world.store, again, actor="operator.release")
+        real_closed = world.store.release_closed
+        world.store.release_closed = lambda _digest: "superseded"  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Refusal) as closed:
+                supersede(
+                    world.store,
+                    scope="movement.logistics",
+                    digest=same_pointer["digest"],
+                    actor="operator.release",
+                )
+        finally:
+            world.store.release_closed = real_closed  # type: ignore[method-assign]
+        self.assertEqual(closed.exception.message, "The active release changed before the write.")
+        self.assertEqual(world.store.active_release("movement.logistics")["digest"], moved["digest"])
+        self.assertIsNone(real_closed(moved["digest"]))
+
+    def test_recall_rechecks_the_pointer_on_a_second_connection(self) -> None:
+        world, member, sealed, *_rest = self._activate()
+        other = Store(world.store.root)
+        moved = self._successor(world, member, sealed)
+        real = self._arm_other_connection(
+            world.store,
+            lambda: supersede(
+                other, scope="movement.logistics", digest=moved["digest"], actor="operator.release"
+            ),
+        )
+        try:
+            with self.assertRaises(Refusal) as raced:
+                recall(world.store, scope="movement.logistics", actor="operator.release")
+        finally:
+            world.store._commit_with_audit = real  # type: ignore[method-assign]
+            other.close()
+        self.assertEqual(raced.exception.code, RELEASE_ACTIVE)
+        self.assertEqual(raced.exception.message, "The active release changed before the write.")
+        pointer = world.store.active_release("movement.logistics")
+        assert pointer is not None
+        self.assertEqual(pointer["digest"], moved["digest"])
+        self.assertIsNone(world.store.release_closed(moved["digest"]))
+        self.assertEqual(world.store.release_closed(sealed["digest"]), "superseded")
+        decoy = "sha256:" + "cd" * 32
+        other = Store(world.store.root)
+
+        def move_pointer() -> None:
+            other._db.execute(
+                "UPDATE release_activation SET digest = ? WHERE scope = ?",
+                (decoy, "movement.logistics"),
+            )
+
+        real = self._arm_other_connection(world.store, move_pointer)
+        try:
+            with self.assertRaises(Refusal) as moved_pointer:
+                recall(world.store, scope="movement.logistics", actor="operator.release")
+        finally:
+            world.store._commit_with_audit = real  # type: ignore[method-assign]
+        self.assertEqual(moved_pointer.exception.message, "The active release changed before the write.")
+        self.assertEqual(world.store.active_release("movement.logistics")["digest"], decoy)
+        self.assertIsNone(world.store.release_closed(moved["digest"]))
+        other._db.execute(
+            "UPDATE release_activation SET digest = ? WHERE scope = ?",
+            (moved["digest"], "movement.logistics"),
+        )
+        other.close()
+        real_closed = world.store.release_closed
+        world.store.release_closed = lambda _digest: "superseded"  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Refusal) as closed:
+                recall(world.store, scope="movement.logistics", actor="operator.release")
+        finally:
+            world.store.release_closed = real_closed  # type: ignore[method-assign]
+        self.assertEqual(closed.exception.message, "The active release changed before the write.")
+        self.assertEqual(world.store.active_release("movement.logistics")["digest"], moved["digest"])
+        self.assertIsNone(real_closed(moved["digest"]))
+
+    def test_supersede_carries_the_predecessors_minimum_grade(self) -> None:
+        world, member = self._member()
+        high_body = _body(member, limits=["verified floor"])
+        high_body["scope"] = "market.risk"
+        high_body["release_id"] = "trade.fixture"
+        high = seal(world.store, high_body, actor="operator.release")
+        attest(world.store, digest=high["digest"], grade="attested", evidence_digest=member, actor="operator.release")
+        self._verify(world, high["digest"])
+        activate(
+            world.store,
+            scope="market.risk",
+            digest=high["digest"],
+            minimum_grade="independently_verified",
+            actor="operator.release",
+        )
+        nxt = _body(member, limits=["verified successor"])
+        nxt["scope"] = "market.risk"
+        nxt["release_id"] = "trade.successor"
+        nxt["predecessor"] = high["digest"]
+        successor = seal(world.store, nxt, actor="operator.release")
+        attest(
+            world.store,
+            digest=successor["digest"],
+            grade="attested",
+            evidence_digest=member,
+            actor="operator.release",
+        )
+        self._verify(world, successor["digest"])
+        supersede(world.store, scope="market.risk", digest=successor["digest"], actor="operator.release")
+        self.assertEqual(
+            world.store.active_release("market.risk")["minimum_grade"],
+            "independently_verified",
+        )
+
+        low = seal(world.store, _body(member, limits=["attested floor"]), actor="operator.release")
+        attest(world.store, digest=low["digest"], grade="attested", evidence_digest=member, actor="operator.release")
+        activate(
+            world.store,
+            scope="movement.logistics",
+            digest=low["digest"],
+            minimum_grade="attested",
+            actor="operator.release",
+        )
+        raised = _body(member, limits=["higher successor grade"])
+        raised["predecessor"] = low["digest"]
+        raised_sealed = seal(world.store, raised, actor="operator.release")
+        attest(
+            world.store,
+            digest=raised_sealed["digest"],
+            grade="attested",
+            evidence_digest=member,
+            actor="operator.release",
+        )
+        self._verify(world, raised_sealed["digest"])
+        self.assertEqual(release_mod.current_grade(world.store, raised_sealed["digest"]), "independently_verified")
+        supersede(world.store, scope="movement.logistics", digest=raised_sealed["digest"], actor="operator.release")
+        self.assertEqual(world.store.active_release("movement.logistics")["minimum_grade"], "attested")
