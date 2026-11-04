@@ -17,7 +17,7 @@ Workstreams W1–W9 branch from `6b1060757418264df195bd458639c49395ef31df`. Rece
 |---|---|---|---|---|
 | Baseline main | `6b1060757418264df195bd458639c49395ef31df` | PR #2 and PR #3 merged | recorded | 2026-11-03T23:39:00Z |
 | W1–W9 unit suite | `7d2b8e29b4665e2d22959f53c34601b7815b1106` | `PYTHONPATH=src python3 -W error::ResourceWarning -m unittest discover -s tests -t .` | 86 tests, OK, 3.708s | 2026-11-04T00:43:40Z |
-| GitHub Actions | pending owner clearance | `.github/workflows/ci.yml` | startup_failure is an account block. The workflow installs pyproj 3.7.2 and psycopg2-binary==2.9.10. No green run is claimed. | 2026-11-04T01:12:00Z |
+| GitHub Actions |  owner clearance | `.github/workflows/ci.yml` | startup_failure is an account block. The workflow installs pyproj 3.7.2 and psycopg2-binary==2.9.10. No green run is claimed. | 2026-11-04T01:12:00Z |
 | C1 stage chain | `5feb04d` | operator stage records | retained records require record_type and operator.decision | 2026-11-04 |
 | C2 capability map | `88b457d` | `capabilities_list` | ten families, status taken from the file | 2026-11-04 |
 | C3 coordinator | `892355c` | `tests/test_coordinator.py` | SQLite fencing, outbox resume, Postgres behind ODSP_POSTGRES_DSN | 2026-11-04 |
@@ -31,6 +31,7 @@ Workstreams W1–W9 branch from `6b1060757418264df195bd458639c49395ef31df`. Rece
 | Resume request digest, Python 3.13.9 | `45435b61e2d3ada2813bfe536f1dd8f79e4248c3` | `ODSP_PYPROJ_PREFIX=$HOME/.odsp-pin-313 PYTHONPATH=src /opt/python3.13/bin/python3.13 -W error::ResourceWarning -m unittest discover -s tests -t .` | 153 tests, OK, 2 skipped, 7.112s. Same two skips. Cantera 3.2.0 is installed, so that test ran. Pre-existing unclosed sqlite warnings from operator commands still print. | 2026-11-04 |
 | Resume request digest, Python 3.12.3 | `17f9c520b75081e707f3b28e9a35394ef29bce6f` | `ODSP_PYPROJ_PREFIX=$HOME/.odsp-pin PYTHONPATH=src python3 -W error::ResourceWarning -m unittest discover -s tests -t .` | 154 tests, OK, 2 skipped, 4.012s. Skips: Postgres (`BLOCKED ODSP_POSTGRES_DSN is not set; Postgres is not contacted`), and nats-server (`BLOCKED nats-server release binary is not present. This is not production transport. C5 stays blocked.`). | 2026-11-04 |
 | Resume request digest, Python 3.13.9 | `17f9c520b75081e707f3b28e9a35394ef29bce6f` | `ODSP_PYPROJ_PREFIX=$HOME/.odsp-pin-313 PYTHONPATH=src /opt/python3.13/bin/python3.13 -W error::ResourceWarning -m unittest discover -s tests -t .` | 154 tests, OK, 2 skipped, 7.102s. Same two skips. Cantera 3.2.0 is installed, so that test ran. Unclosed sqlite warnings stayed at the pre-existing 15. | 2026-11-04 |
+| Resume request digest, Python 3.12.3 |  | `ODSP_PYPROJ_PREFIX=$HOME/.odsp-pin PYTHONPATH=src python3 -W error::ResourceWarning -m unittest discover -s tests -t .` | 154 tests, OK, 2 skipped, 4.040s. Same two skips. Decision id is D21. | 2026-11-04 |
 
 ## Qualified capabilities
 
