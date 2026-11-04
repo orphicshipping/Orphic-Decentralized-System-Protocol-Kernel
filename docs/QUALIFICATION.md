@@ -25,8 +25,8 @@ Workstreams W1–W9 branch from `6b1060757418264df195bd458639c49395ef31df`. Rece
 | C5 GaugeLink | `75574c7` | `tests/test_gaugelink.py` | journal and simulator; live device BLOCKED | 2026-11-04 |
 | C6 projection | `ad2cc9c` | `tests/test_projection.py` | example material substitution stays held | 2026-11-04 |
 | C7 panel | `bd32ac0` | `tests/test_panel.py` | map, graph, timeline; reviews are not resolved | 2026-11-04 |
-| Python 3.12.3 suite | `4b751e6dcd6f4304fecb823e18922046035e068f` | `PYTHONPATH=src python3 -W error::ResourceWarning -m unittest discover -s tests -t .` | 111 tests, OK, 1 skipped, 4.045s. The skip is Postgres (`ODSP_POSTGRES_DSN` unset). Cantera 3.2.0 is installed for this interpreter, so that test ran. When Cantera is absent the same test skips with BLOCKED, and the discover then has 2 skips. | 2026-11-04 |
-| Python 3.13.9 suite | `4b751e6dcd6f4304fecb823e18922046035e068f` | `ODSP_PYPROJ_PREFIX=$HOME/.odsp-pin-313 PYTHONPATH=src /opt/python3.13/bin/python3.13 -W error::ResourceWarning -m unittest discover -s tests -t .` | 111 tests, OK, 2 skipped, 6.807s. Skips: Postgres, and Cantera (`BLOCKED cantera==3.2.0 is not installed`). | 2026-11-04 |
+| Python 3.12.3 suite | `SUITE_COMMIT` | `ODSP_PYPROJ_PREFIX=$HOME/.odsp-pin PYTHONPATH=src python3 -W error::ResourceWarning -m unittest discover -s tests -t .` | 139 tests, OK, 1 skipped, 4.077s. The skip is Postgres (`BLOCKED ODSP_POSTGRES_DSN is not set; Postgres is not contacted`). Cantera 3.2.0 is installed for this interpreter, so that test ran. | 2026-11-04 |
+| Python 3.13.9 suite | `SUITE_COMMIT` | `ODSP_PYPROJ_PREFIX=$HOME/.odsp-pin-313 PYTHONPATH=src /opt/python3.13/bin/python3.13 -W error::ResourceWarning -m unittest discover -s tests -t .` | 139 tests, OK, 2 skipped, 6.921s. Skips: Postgres (`BLOCKED ODSP_POSTGRES_DSN is not set; Postgres is not contacted`), and Cantera (`BLOCKED cantera==3.2.0 is not installed`). | 2026-11-04 |
 
 ## Qualified capabilities
 
