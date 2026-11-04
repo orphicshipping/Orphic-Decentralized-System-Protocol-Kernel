@@ -5,15 +5,14 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from importlib.resources import files
 from typing import Any
 
-_PATH = Path(__file__).resolve().parents[2] / "capabilities" / "families.json"
 _ALLOWED = frozenset({"QUALIFIED", "IMPLEMENTED-LOCAL", "SPECIFIED", "OUT-OF-SCOPE"})
 
 
 def load_families() -> dict[str, Any]:
-    document = json.loads(_PATH.read_text(encoding="utf-8"))
+    document = json.loads(files("odsp").joinpath("families.json").read_text(encoding="utf-8"))
     if document.get("schema") != "odsp.capability_families.v1":
         raise ValueError("capability map schema")
     families = document["families"]

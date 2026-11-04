@@ -1,0 +1,222 @@
+{
+  "schema": "odsp.capability_families.v1",
+  "statuses": ["QUALIFIED", "IMPLEMENTED-LOCAL", "SPECIFIED", "OUT-OF-SCOPE"],
+  "families": [
+    {
+      "id": "data",
+      "name": "Data and intelligence",
+      "capabilities": [
+        {
+          "id": "data.shape_and_domain_read",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_w2_ports.py at c26c90d",
+          "pilot_source": "src/ciw/agent_tools.py"
+        },
+        {
+          "id": "data.person_collection",
+          "status": "OUT-OF-SCOPE",
+          "evidence": "tests/test_geo.py person-subject refusal",
+          "pilot_source": null
+        }
+      ]
+    },
+    {
+      "id": "geographic",
+      "name": "Geographic and remote sensing",
+      "capabilities": [
+        {
+          "id": "geo.crs_reproject",
+          "status": "QUALIFIED",
+          "evidence": "tests/test_geo.py Web Mercator vector at 6b10607",
+          "pilot_source": "src/ciw/spatial_records.py"
+        },
+        {
+          "id": "geo.radiometry",
+          "status": "QUALIFIED",
+          "evidence": "tests/test_w3_ports.py Planck 9.924033330070701 at 7faa109",
+          "pilot_source": "src/net_geomatics/radiometry.py"
+        },
+        {
+          "id": "geo.rs_worker",
+          "status": "SPECIFIED",
+          "evidence": "tests/test_w3_ports.py contract vector; worker checkout 404",
+          "pilot_source": "src/ciw/rs_operations.py"
+        }
+      ]
+    },
+    {
+      "id": "logistics",
+      "name": "Logistics and trade",
+      "capabilities": [
+        {
+          "id": "logistics.operational_records",
+          "status": "SPECIFIED",
+          "evidence": "docs/PROGRAM_CHARTER.md section 2.3",
+          "pilot_source": null
+        },
+        {
+          "id": "logistics.trade_capture",
+          "status": "OUT-OF-SCOPE",
+          "evidence": "tests/test_domain_scope.py domain_forbidden",
+          "pilot_source": null
+        }
+      ]
+    },
+    {
+      "id": "physical",
+      "name": "Physical systems and metrology",
+      "capabilities": [
+        {
+          "id": "physical.dcc_inspection",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_w4_ports.py DCC 3.3.0 at 661f0dd",
+          "pilot_source": "src/ciw/calibration_inspection.py"
+        },
+        {
+          "id": "physical.drift",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_w4_ports.py slope 2.0",
+          "pilot_source": null
+        },
+        {
+          "id": "physical.live_instrument",
+          "status": "SPECIFIED",
+          "evidence": "docs/PROGRAM_CHARTER.md J3; no authorized device",
+          "pilot_source": null
+        }
+      ]
+    },
+    {
+      "id": "engineering",
+      "name": "Engineering and design",
+      "capabilities": [
+        {
+          "id": "engineering.clearance_inspection",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_w4_ports.py inspection.json",
+          "pilot_source": "src/ciw/metrology_clearance.py"
+        },
+        {
+          "id": "engineering.native_design_execution",
+          "status": "SPECIFIED",
+          "evidence": "RCI clone 404 recorded in src/odsp/identified_design.py",
+          "pilot_source": "src/ciw/identified_design.py"
+        }
+      ]
+    },
+    {
+      "id": "control",
+      "name": "Control and automation",
+      "capabilities": [
+        {
+          "id": "control.proposal",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "plan_create refuses actuation; tests/test_refusals.py",
+          "pilot_source": null
+        },
+        {
+          "id": "control.opcua_sensorthings",
+          "status": "SPECIFIED",
+          "evidence": "docs/PROGRAM_CHARTER.md section 2.6; no named device",
+          "pilot_source": null
+        }
+      ]
+    },
+    {
+      "id": "materials",
+      "name": "Materials and molecular",
+      "capabilities": [
+        {
+          "id": "materials.thermochemical_benchmark",
+          "status": "QUALIFIED",
+          "evidence": "tests/test_w5_ports.py materials-thermochemistry.json at 2ae73f1",
+          "pilot_source": "src/ciw/thermochemical_benchmark.py"
+        },
+        {
+          "id": "materials.cantera_import",
+          "status": "QUALIFIED",
+          "evidence": "tests/fixtures/runtime-qualification.json cantera 3.2.0",
+          "pilot_source": "src/ciw/native-interop-runtimes.json"
+        },
+        {
+          "id": "materials.julia_import",
+          "status": "QUALIFIED",
+          "evidence": "tests/fixtures/runtime-qualification.json julia 1.10.12",
+          "pilot_source": "src/ciw/native-interop-runtimes.json"
+        },
+        {
+          "id": "materials.hoomd",
+          "status": "SPECIFIED",
+          "evidence": "tests/fixtures/runtime-qualification.json no matching distribution for hoomd==7.2.0",
+          "pilot_source": "src/ciw/hoomd_contract.py"
+        },
+        {
+          "id": "materials.polymer",
+          "status": "OUT-OF-SCOPE",
+          "evidence": "owner set Bespoke Polymer aside",
+          "pilot_source": null
+        }
+      ]
+    },
+    {
+      "id": "mathematics",
+      "name": "Mathematics, inference and optimization",
+      "capabilities": [
+        {
+          "id": "math.covariance_propagation",
+          "status": "QUALIFIED",
+          "evidence": "tests/test_e2e.py identity model",
+          "pilot_source": "src/ciw/covariance_artifact checks"
+        },
+        {
+          "id": "math.free_energy_reference",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_w5_ports.py Joseph mean 0.5",
+          "pilot_source": "src/ciw/free_energy_math.py"
+        }
+      ]
+    },
+    {
+      "id": "software",
+      "name": "Software and computation",
+      "capabilities": [
+        {
+          "id": "software.pivot_root_sandbox",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_e2e.py isolated instrument",
+          "pilot_source": "src/ciw/process_policy.py"
+        },
+        {
+          "id": "software.seccomp",
+          "status": "SPECIFIED",
+          "evidence": "docs/SECCOMP_DRAFT.txt unapplied",
+          "pilot_source": null
+        },
+        {
+          "id": "software.generic_shell",
+          "status": "OUT-OF-SCOPE",
+          "evidence": "closed MCP surface; tests/test_refusals.py",
+          "pilot_source": null
+        }
+      ]
+    },
+    {
+      "id": "firm",
+      "name": "Firm operations",
+      "capabilities": [
+        {
+          "id": "firm.operator_decision",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_stages.py operator-only decision",
+          "pilot_source": null
+        },
+        {
+          "id": "firm.procurement_link",
+          "status": "SPECIFIED",
+          "evidence": "docs/PROGRAM_CHARTER.md section 2.10",
+          "pilot_source": null
+        }
+      ]
+    }
+  ]
+}

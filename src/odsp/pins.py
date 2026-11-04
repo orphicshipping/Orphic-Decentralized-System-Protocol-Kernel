@@ -14,13 +14,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from importlib.resources import files
 from dataclasses import dataclass
 from pathlib import Path
 
 from odsp.refusals import PIN_MISMATCH, Refusal
 
 _PACKAGE = Path(__file__).resolve().parent
-_PIN_FILE = _PACKAGE / "pins.json"
 _CANONICAL = _PACKAGE / "canonical.py"
 _FIXED_SOURCE = {
     "physical.covariance_propagate@1.0.1": _PACKAGE / "instruments" / "covariance.py",
@@ -56,7 +56,7 @@ class InstrumentPin:
 
 
 def _load_raw() -> dict:
-    raw = json.loads(_PIN_FILE.read_text(encoding="utf-8"))
+    raw = json.loads(files("odsp").joinpath("pins.json").read_text(encoding="utf-8"))
     if raw.get("schema") != "odsp.instrument_pins.v1" or raw.get("origin") != "internal":
         raise PinError("Instrument pin file is not the internal pin set.")
     if raw.get("pilot_commit") != _PILOT_COMMIT:
@@ -160,7 +160,7 @@ def verify_proj_runtime() -> Path:
     prefix = pyproj_prefix()
     if prefix is None:
         raise Refusal(PIN_MISMATCH, "Pinned pyproj runtime is not installed.")
-    raw = json.loads(_PIN_FILE.read_text(encoding="utf-8"))
+    raw = json.loads(files("odsp").joinpath("pins.json").read_text(encoding="utf-8"))
     geo = next(item for item in raw["instruments"] if item["id"] == "geo.crs_reproject@1.0.0")
     database = prefix / "pyproj" / "proj_dir" / "share" / "proj" / "proj.db"
     if database.is_symlink() or not database.is_file():
