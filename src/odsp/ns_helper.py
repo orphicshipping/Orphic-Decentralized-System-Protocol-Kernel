@@ -102,14 +102,30 @@ def interpreter_layout(version: tuple[int, int]) -> tuple[str, str]:
     return (f"/usr/bin/python{major}.{minor}", f"/usr/lib/python{major}.{minor}")
 
 
+def _real_file(path: str) -> bool:
+    return os.path.isfile(path) and not os.path.islink(path)
+
+
+def _real_dir(path: str) -> bool:
+    return os.path.isdir(path) and not os.path.islink(path)
+
+
 def require_interpreter(version: tuple[int, int] | None = None) -> tuple[str, str]:
-    """Bind the interpreter that is actually running. Missing paths fail closed."""
+    """Bind the interpreter that is actually running. Missing paths fail closed.
+
+    A non-system Python (a relocated build, a versioned path that is a symlink)
+    is accepted when its real binary and real stdlib match the requested version.
+    """
     if version is None:
         version = (sys.version_info.major, sys.version_info.minor)
+    major, minor = version
+    if (sys.version_info.major, sys.version_info.minor) == version:
+        binary = os.path.realpath(sys.executable)
+        stdlib = os.path.realpath(os.path.join(sys.base_prefix, "lib", f"python{major}.{minor}"))
+        if _real_file(binary) and _real_dir(stdlib):
+            return binary, stdlib
     binary, stdlib = interpreter_layout(version)
-    if not os.path.isfile(binary) or os.path.islink(binary):
-        fail("interpreter missing")
-    if not os.path.isdir(stdlib) or os.path.islink(stdlib):
+    if not _real_file(binary) or not _real_dir(stdlib):
         fail("interpreter missing")
     return binary, stdlib
 

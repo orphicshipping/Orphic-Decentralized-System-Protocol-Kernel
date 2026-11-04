@@ -143,7 +143,33 @@ class EndToEndTest(OdspTest):
         run_events = [event for event in model.store.audit_events() if event["kind"] == "run" and event["code"] == "retain"]
         self.assertEqual(len(run_events), 2)
 
+    def test_user_namespace_denial_is_an_explicit_block(self) -> None:
+        from odsp import isolation
+
+        original = isolation.subprocess.run
+
+        def _denied(*_args: object, **_kwargs: object) -> object:
+            class _Result:
+                returncode = 1
+                stderr = b"unshare: Operation not permitted"
+                stdout = b""
+
+            return _Result()
+
+        isolation.subprocess.run = _denied  # type: ignore[assignment]
+        try:
+            reason = isolation.user_namespace_block()
+        finally:
+            isolation.subprocess.run = original  # type: ignore[assignment]
+        self.assertIsNotNone(reason)
+        self.assertIn("BLOCKED", reason or "")
+
     def test_isolation_probe_hides_host_and_blocks_network(self) -> None:
+        from odsp.isolation import user_namespace_block
+
+        blocked = user_namespace_block()
+        if blocked:
+            self.skipTest(blocked)
         canary = Path("/tmp/odsp-e2e-canary")
         canary.write_text("secret\n", encoding="utf-8")
         try:

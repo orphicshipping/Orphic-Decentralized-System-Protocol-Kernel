@@ -95,6 +95,29 @@ class IsolationFailure(Exception):
         self.detail = detail
 
 
+def user_namespace_block() -> str | None:
+    """Return a BLOCKED reason when this kernel refuses user namespaces.
+
+    Ubuntu 24.04 AppArmor can deny unshare(CLONE_NEWUSER). Callers that are
+    tests must skip with this string. Production still refuses the run.
+    """
+    if not os.path.isfile(_UNSHARE):
+        return "BLOCKED /usr/bin/unshare is not installed"
+    try:
+        probe = subprocess.run(
+            [_UNSHARE, "--user", "--map-root-user", "--", "true"],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "BLOCKED user namespace probe failed: " + str(exc)[:180]
+    if probe.returncode == 0:
+        return None
+    detail = (probe.stderr or probe.stdout or b"").decode("utf-8", "replace").strip()
+    return "BLOCKED user namespace refused (" + str(probe.returncode) + "): " + detail[:180]
+
+
 def assert_isolated(canary_paths: list[str]) -> dict[str, Any]:
     try:
         report = _spawn(

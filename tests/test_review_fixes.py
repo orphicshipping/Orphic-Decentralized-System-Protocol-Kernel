@@ -548,10 +548,11 @@ class ReviewFixTest(OdspTest):
         source = (REPO / "src" / "odsp" / "ns_helper.py").read_text(encoding="utf-8")
         self.assertNotIn("python3.12", source)
         binary, stdlib = ns_helper.require_interpreter()
-        self.assertEqual(binary, f"/usr/bin/python{sys.version_info.major}.{sys.version_info.minor}")
+        self.assertEqual(binary, os.path.realpath(sys.executable))
         self.assertTrue(os.path.isfile(binary))
         self.assertFalse(os.path.islink(binary))
         self.assertTrue(os.path.isdir(stdlib))
+        self.assertFalse(os.path.islink(stdlib))
         with self.assertRaises(SystemExit) as caught:
             saved = sys.stdout
             sys.stdout = open(os.devnull, "w", encoding="utf-8")
