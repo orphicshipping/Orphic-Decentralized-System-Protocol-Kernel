@@ -52,6 +52,15 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _write_all(fd: int, payload: bytes) -> None:
+    pending = payload
+    while pending:
+        count = os.write(fd, pending)
+        if count <= 0:
+            raise OSError("short write made no progress")
+        pending = pending[count:]
+
+
 def _claim_stamp() -> str:
     """Unique claim id. Second resolution would let a same-second takeover keep the old owner's finish key."""
     instant = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -356,18 +365,31 @@ class Store:
         if path.exists():
             return
         data = canonical_bytes(receipt)
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o444)
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o444)
         try:
-            os.write(fd, data)
+            _write_all(fd, data)
             os.fsync(fd)
         finally:
             os.close(fd)
 
     def read_blob(self, digest: str) -> bytes:
         path = self.blob_path(digest)
-        if not path.is_file():
-            raise Refusal(NOT_FOUND, "No artifact is stored under that id.")
-        return path.read_bytes()
+        if path.is_symlink():
+            raise Refusal(STORE_UNSAFE, "A stored blob is a symlink.")
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError as exc:
+            raise Refusal(NOT_FOUND, "No artifact is stored under that id.") from exc
+        try:
+            chunks: list[bytes] = []
+            while True:
+                block = os.read(fd, 1024 * 1024)
+                if not block:
+                    break
+                chunks.append(block)
+        finally:
+            os.close(fd)
+        return b"".join(chunks)
 
     def read_receipt(self, digest: str) -> dict[str, Any]:
         path = self.receipt_path(digest)
@@ -542,6 +564,13 @@ class Store:
                 if not _identity_known(detail) and not _claim_expired(row["created_at"]):
                     self._db.rollback()
                     return ("wait", None)
+                if _identity_known(detail) and not owner_alive(detail):
+                    self._db.execute(
+                        "UPDATE runs SET status = 'recovery_hold' WHERE attempt_key = ? AND status = 'claimed'",
+                        (attempt_key,),
+                    )
+                    self._db.commit()
+                    raise Refusal(RECOVERY_HOLD, "The previous owner is gone. The run is held for the operator.")
                 cursor = self._db.execute(
                     """
                     UPDATE runs SET created_at = ?, detail = ?
@@ -818,7 +847,7 @@ class Store:
             return
         fd = os.open(self.anchor_path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW, 0o644)
         try:
-            os.write(fd, prior)
+            _write_all(fd, prior)
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -961,27 +990,79 @@ class Store:
         )
         return {"attempt_key": attempt_key, "status": "recovery_hold"}
 
+    def release_recovery(self, attempt_key: str, *, actor: str) -> dict[str, Any]:
+        """Hand a held run back to an authenticated operator. Does not execute it."""
+        with self._lock:
+            row = self._db.execute("SELECT status FROM runs WHERE attempt_key = ?", (attempt_key,)).fetchone()
+            if row is None:
+                raise Refusal(NOT_FOUND, "No run is stored under that attempt key.")
+            if row["status"] != "recovery_hold":
+                raise Refusal(RECOVERY_HOLD, "Only a held run can be released.")
+            stamp = _claim_stamp()
+            self.audit(
+                principal_id=actor,
+                kind="run",
+                tool="operator.recover",
+                code=None,
+                subject_digest=None,
+                detail={"attempt_key": attempt_key, "phase": "before_release"},
+            )
+            self._db.execute(
+                "UPDATE runs SET status = 'claimed', created_at = ?, detail = ?, principal_id = ? WHERE attempt_key = ? AND status = 'recovery_hold'",
+                (stamp, canonical_bytes(_claim_detail()).decode("ascii"), actor, attempt_key),
+            )
+            self._db.commit()
+        return {"attempt_key": attempt_key, "status": "claimed", "owner": actor}
+
+    def abandon_recovery(self, attempt_key: str, *, actor: str) -> dict[str, Any]:
+        with self._lock:
+            row = self._db.execute("SELECT status FROM runs WHERE attempt_key = ?", (attempt_key,)).fetchone()
+            if row is None:
+                raise Refusal(NOT_FOUND, "No run is stored under that attempt key.")
+            if row["status"] != "recovery_hold":
+                raise Refusal(RECOVERY_HOLD, "Only a held run can be abandoned.")
+            self.audit(
+                principal_id=actor,
+                kind="run",
+                tool="operator.recover",
+                code="abandoned",
+                subject_digest=None,
+                detail={"attempt_key": attempt_key, "phase": "before_abandon"},
+            )
+            self._db.execute(
+                "UPDATE runs SET status = 'failed', result_digest = NULL WHERE attempt_key = ? AND status = 'recovery_hold'",
+                (attempt_key,),
+            )
+            self._db.commit()
+        return {"attempt_key": attempt_key, "status": "failed", "owner": actor}
+
     def write_checkpoint(self, destination: Path) -> str:
         import tarfile
 
         destination = Path(destination)
-        with tarfile.open(destination, "w") as archive:
-            for name in ("blobs", "receipts", "journal"):
-                archive.add(self.root / name, arcname=name)
+        with self._lock:
+            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            with tarfile.open(destination, "w") as archive:
+                for name in ("blobs", "receipts", "journal"):
+                    archive.add(self.root / name, arcname=name)
         return sha256_digest(destination.read_bytes())
 
     @staticmethod
-    def restore_checkpoint(archive: Path, root: Path) -> "Store":
+    def restore_checkpoint(archive: Path, root: Path, *, expected_digest: str) -> "Store":
         import tarfile
 
+        archive = Path(archive)
+        actual = sha256_digest(archive.read_bytes())
+        if actual != expected_digest:
+            raise Refusal(DIGEST_MISMATCH, "Checkpoint digest does not match the archive bytes.")
         root = Path(root)
         root.mkdir(parents=True, exist_ok=True)
         with tarfile.open(archive, "r") as handle:
             members = handle.getmembers()
             for member in members:
-                if member.name.startswith("/") or ".." in Path(member.name).parts:
+                if member.name.startswith("/") or ".." in Path(member.name).parts or member.issym() or member.islnk():
                     raise Refusal(STORE_UNSAFE, "Checkpoint member escapes the store.")
-            handle.extractall(root)
+            handle.extractall(root, filter="data")
         return Store(root)
 
     def audit_events(self) -> list[dict[str, Any]]:

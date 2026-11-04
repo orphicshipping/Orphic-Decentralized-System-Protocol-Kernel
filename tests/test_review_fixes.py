@@ -491,18 +491,13 @@ class ReviewFixTest(OdspTest):
                 "live",
             ),
         )
-        mode, taken = world.store.claim_run(attempt_key="live", plan_digest=plan, principal_id="model.survey")
-        self.assertEqual(mode, "execute")
-        self.assertNotEqual(taken, created)
-        self.assertFalse(
-            world.store.finish_run(
-                attempt_key="live",
-                created_at=created,
-                status="failed",
-                result_digest=None,
-                detail={"phase": "stale"},
-            )
-        )
+        with self.assertRaises(Exception) as held:
+            world.store.claim_run(attempt_key="live", plan_digest=plan, principal_id="model.survey")
+        self.assertEqual(getattr(held.exception, "code", None), "recovery_hold")
+        released = world.store.release_recovery("live", actor="operator.review")
+        self.assertEqual(released["status"], "claimed")
+        self.assertEqual(released["owner"], "operator.review")
+        self.assertNotEqual(world.store.get_run("live")["created_at"], created)
         mode, _fresh = world.store.claim_run(attempt_key="anon", plan_digest=plan, principal_id="model.survey")
         self.assertEqual(mode, "execute")
         world.store._db.execute(

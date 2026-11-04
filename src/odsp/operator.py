@@ -60,6 +60,14 @@ def main(argv: list[str] | None = None) -> int:
     recover.add_argument("--evidence-root", required=True)
     recover.add_argument("--attempt-key", required=True)
 
+    recovery = sub.add_parser("recovery")
+    recovery_sub = recovery.add_subparsers(dest="recovery_command", required=True)
+    for name in ("release", "abandon"):
+        command = recovery_sub.add_parser(name)
+        command.add_argument("--policy", required=True)
+        command.add_argument("--evidence-root", required=True)
+        command.add_argument("--attempt-key", required=True)
+
     checkpoint = sub.add_parser("checkpoint")
     checkpoint.add_argument("--policy", required=True)
     checkpoint.add_argument("--evidence-root", required=True)
@@ -121,7 +129,19 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write("\n")
             return 0
         if args.command == "recover":
+            if not policy.has("operator.recover"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot hold a run.")
             receipt = store.hold_for_recovery(args.attempt_key)
+            json.dump(receipt, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "recovery":
+            if not policy.has("operator.recover"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot recover a run.")
+            if args.recovery_command == "release":
+                receipt = store.release_recovery(args.attempt_key, actor=policy.principal_id)
+            else:
+                receipt = store.abandon_recovery(args.attempt_key, actor=policy.principal_id)
             json.dump(receipt, sys.stdout)
             sys.stdout.write("\n")
             return 0

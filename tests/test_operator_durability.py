@@ -23,10 +23,19 @@ class OperatorDurabilityTest(OdspTest):
             detail={"marker": "checkpoint"},
         )
         archive = world.root / "checkpoint.tar"
-        world.store.write_checkpoint(archive)
-        restored = Store.restore_checkpoint(archive, world.root / "restored")
+        digest = world.store.write_checkpoint(archive)
+        with self.assertRaises(Exception) as bad:
+            Store.restore_checkpoint(archive, world.root / "bad", expected_digest="sha256:" + "00" * 32)
+        self.assertEqual(getattr(bad.exception, "code", None), "digest_mismatch")
+        restored = Store.restore_checkpoint(archive, world.root / "restored", expected_digest=digest)
         self.addCleanup(restored.close)
         self.assertEqual(restored.read_blob(evidence_id), world.store.read_blob(evidence_id))
+        blob = world.store.blob_path(evidence_id)
+        blob.unlink()
+        blob.symlink_to("/etc/hostname")
+        with self.assertRaises(Exception) as linked:
+            world.store.read_blob(evidence_id)
+        self.assertEqual(getattr(linked.exception, "code", None), "store_unsafe")
         self.assertTrue(restored.journal_consistent())
 
     def test_recovery_hold_is_not_resumed(self) -> None:
