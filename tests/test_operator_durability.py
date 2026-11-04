@@ -43,7 +43,7 @@ class OperatorDurabilityTest(OdspTest):
         plan = "sha256:" + "ab" * 32
         mode, _created = world.store.claim_run(attempt_key="stuck", plan_digest=plan, principal_id="model.survey")
         self.assertEqual(mode, "execute")
-        held = world.store.hold_for_recovery("stuck")
+        held = world.store.hold_for_recovery("stuck", actor="operator.duty")
         self.assertEqual(held["status"], "recovery_hold")
         with self.assertRaises(Exception) as caught:
             world.store.claim_run(attempt_key="stuck", plan_digest=plan, principal_id="model.survey")

@@ -982,28 +982,28 @@ class Store:
                 continue
             tmp.unlink()
 
-    def hold_for_recovery(self, attempt_key: str) -> dict[str, Any]:
-        """Freeze a claimed run. The next submit must not resume it."""
+    def hold_for_recovery(self, attempt_key: str, *, actor: str) -> dict[str, Any]:
+        """Freeze a claimed run. The audit is written before the status change."""
         with self._lock:
             row = self._db.execute("SELECT status FROM runs WHERE attempt_key = ?", (attempt_key,)).fetchone()
             if row is None:
                 raise Refusal(NOT_FOUND, "No run is stored under that attempt key.")
             if row["status"] != "claimed":
                 raise Refusal(RECOVERY_HOLD, "Only a claimed run can be held for recovery.")
+            self.audit(
+                principal_id=actor,
+                kind="run",
+                tool="operator.recover",
+                code=RECOVERY_HOLD,
+                subject_digest=None,
+                detail={"attempt_key": attempt_key, "phase": "before_hold"},
+            )
             self._db.execute(
                 "UPDATE runs SET status = 'recovery_hold' WHERE attempt_key = ? AND status = 'claimed'",
                 (attempt_key,),
             )
             self._db.commit()
-        self.audit(
-            principal_id="operator.local",
-            kind="run",
-            tool="operator.recover",
-            code=RECOVERY_HOLD,
-            subject_digest=None,
-            detail={"attempt_key": attempt_key},
-        )
-        return {"attempt_key": attempt_key, "status": "recovery_hold"}
+        return {"attempt_key": attempt_key, "status": "recovery_hold", "owner": actor}
 
     def release_recovery(self, attempt_key: str, *, actor: str) -> dict[str, Any]:
         """Hand a held run back to an authenticated operator. Does not execute it."""

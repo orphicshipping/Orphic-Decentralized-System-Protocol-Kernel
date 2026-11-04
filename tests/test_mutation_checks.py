@@ -151,7 +151,7 @@ class MutationCheckTest(OdspTest):
         world = self.world("operator.duty", grants=["operator.recover"])
         plan = "sha256:" + "ab" * 32
         world.store.claim_run(attempt_key="held-release", plan_digest=plan, principal_id="model.survey")
-        world.store.hold_for_recovery("held-release")
+        world.store.hold_for_recovery("held-release", actor="operator.duty")
         code = main(
             [
                 "recovery",
@@ -174,7 +174,7 @@ class MutationCheckTest(OdspTest):
         self.assertEqual(release_audit[-1]["principal_id"], "operator.duty")
 
         world.store.claim_run(attempt_key="held-abandon", plan_digest=plan, principal_id="model.survey")
-        world.store.hold_for_recovery("held-abandon")
+        world.store.hold_for_recovery("held-abandon", actor="operator.duty")
         # The released run above is claimed again under a new key.
         code = main(
             [
@@ -196,6 +196,41 @@ class MutationCheckTest(OdspTest):
         abandon_audit = [item for item in world.store.audit_events() if item["detail"].get("phase") == "before_abandon"]
         self.assertEqual(abandon_audit[-1]["principal_id"], "operator.duty")
         self.assertNotIn("operator.local", [item["principal_id"] for item in abandon_audit])
+
+    def test_hold_audits_before_the_update_as_the_authenticated_operator(self) -> None:
+        world = self.world("operator.duty", grants=["operator.recover"])
+        plan = "sha256:" + "cd" * 32
+        world.store.claim_run(attempt_key="hold-me", plan_digest=plan, principal_id="model.survey")
+        seen: list[str] = []
+        original = world.store.audit
+
+        def audit(*args, **kwargs):
+            row = world.store.get_run("hold-me")
+            seen.append(row["status"] if row is not None else "")
+            return original(*args, **kwargs)
+
+        world.store.audit = audit  # type: ignore[method-assign]
+        held = world.store.hold_for_recovery("hold-me", actor="operator.duty")
+        self.assertEqual(held["owner"], "operator.duty")
+        self.assertEqual(seen, ["claimed"])
+        self.assertEqual(world.store.get_run("hold-me")["status"], "recovery_hold")
+        world.store.claim_run(attempt_key="hold-cli", plan_digest=plan, principal_id="model.survey")
+        code = main(
+            [
+                "recover",
+                "--policy",
+                str(world.policy_path),
+                "--evidence-root",
+                str(world.store.root),
+                "--attempt-key",
+                "hold-cli",
+            ]
+        )
+        self.assertEqual(code, 0)
+        event = [item for item in world.store.audit_events() if item["detail"].get("attempt_key") == "hold-cli"][-1]
+        self.assertEqual(event["principal_id"], "operator.duty")
+        self.assertEqual(event["detail"].get("phase"), "before_hold")
+        self.assertNotEqual(event["principal_id"], "operator.local")
 
     def test_submit_refuses_when_the_fencing_token_moves(self) -> None:
         root = self.world(grants=["capabilities.list"]).root

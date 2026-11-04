@@ -132,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "recover":
             if not policy.has("operator.recover"):
                 raise Refusal(MISSING_GRANT, "The authenticated principal cannot hold a run.")
-            receipt = store.hold_for_recovery(args.attempt_key)
+            receipt = store.hold_for_recovery(args.attempt_key, actor=policy.principal_id)
             json.dump(receipt, sys.stdout)
             sys.stdout.write("\n")
             return 0
