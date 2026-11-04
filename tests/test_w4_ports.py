@@ -69,8 +69,10 @@ class W4PortTest(OdspTest):
         self.assertEqual(report["correction_authorization"]["status"], "NOT_GRANTED")
         raw = (Path(__file__).resolve().parents[1] / "tests/fixtures/pilot/metrology/inspection.json").read_bytes()
         self.assertEqual(inspection(raw)["profile"], "bim-clearance.v1")
-        with self.assertRaises(RuntimeError):
-            execute_covariance()
+        propagated = execute_covariance({"jacobian": [[2.0]], "covariance": [[0.25]]})
+        self.assertEqual(propagated["matrix"], [[1.0]])
+        self.assertEqual(propagated["repository"], "orphicsystems/Notations-Sensitivity-Testbed")
+        self.assertNotIn("Repository not found", str(propagated))
         window = declare_window(
             {
                 "window_id": "w-1",

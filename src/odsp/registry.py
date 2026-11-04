@@ -60,20 +60,57 @@ class OperationRegistry:
         return [item.descriptor() for item in self._operations.values()]
 
 
+def _handlers() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
+    from odsp.instruments.band_index import INSTRUMENT_ID as band_id
+    from odsp.instruments.band_index import index_capture
+    from odsp.instruments.cloud_qa import INSTRUMENT_ID as cloud_id
+    from odsp.instruments.cloud_qa import summarize
+    from odsp.instruments.control_reconcile import INSTRUMENT_ID as reconcile_id
+    from odsp.instruments.control_reconcile import reconcile
+    from odsp.instruments.covariance import INSTRUMENT_ID as covariance_id
+    from odsp.instruments.covariance import propagate
+    from odsp.instruments.crs_reproject import INSTRUMENT_ID as reproject_id
+    from odsp.instruments.crs_reproject import reproject
+    from odsp.instruments.epoch_change import INSTRUMENT_ID as epoch_id
+    from odsp.instruments.epoch_change import detect
+    from odsp.instruments.scene_control import INSTRUMENT_ID as scene_id
+    from odsp.instruments.scene_control import bind
+
+    return {
+        covariance_id: propagate,
+        reproject_id: reproject,
+        reconcile_id: reconcile,
+        epoch_id: detect,
+        band_id: index_capture,
+        cloud_id: summarize,
+        scene_id: bind,
+    }
+
+
 def default_registry() -> OperationRegistry:
     """Declarative registry of pinned instruments. Saved files do not load code."""
     from odsp.pins import pin_index
 
     registry = OperationRegistry()
+    handlers = _handlers()
 
     def _execute(run: dict[str, Any], parameters: dict[str, Any], *, name: str) -> dict[str, Any]:
-        return {"operation_id": name, "run_id": run.get("run_id"), "parameters": parameters, "executed_by": "declared"}
+        del run
+        job = parameters.get("job") if isinstance(parameters, dict) else None
+        if not isinstance(job, dict) or job.get("instrument_id") != name:
+            raise ValueError("declarative dispatch needs the instrument job")
+        result = dict(handlers[name](job))
+        result["executed_by"] = name
+        result["execution"] = "in_process"
+        return result
 
     def _identity(name: str) -> dict[str, Any]:
-        return {"provider": "odsp", "operation_id": name, "sandbox": "pivot_root"}
+        return {"provider": "odsp", "operation_id": name, "execution": "in_process"}
 
     for pin in pin_index().values():
         operation_id = pin.instrument_id
+        if operation_id not in handlers:
+            raise ValueError("pinned instrument has no declarative handler")
         registry.register(
             Operation(
                 operation_id,

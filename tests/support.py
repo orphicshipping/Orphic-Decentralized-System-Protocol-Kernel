@@ -87,7 +87,7 @@ class OdspTest(unittest.TestCase):
         """A different principal that may admit the model's plans."""
         return self.world(
             "operator.admit",
-            grants=["plan.admit"],
+            grants=["plan.admit", "operator.review_resolve"],
             store=model.store,
             root=model.root,
         )

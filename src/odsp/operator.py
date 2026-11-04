@@ -5,14 +5,16 @@
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import sys
 from pathlib import Path
 
 from odsp.facade import Facade
+from odsp.panel import stage_rows, views
 from odsp.instruments.covariance import CaptureRejected
 from odsp.policy import PolicyError, load_policy
-from odsp.refusals import Refusal
+from odsp.refusals import MISSING_GRANT, Refusal
 from odsp.store import Store
 from odsp.transport_stub import stream_transport_status
 
@@ -59,15 +61,36 @@ def main(argv: list[str] | None = None) -> int:
     recover.add_argument("--evidence-root", required=True)
     recover.add_argument("--attempt-key", required=True)
 
+    recovery = sub.add_parser("recovery")
+    recovery_sub = recovery.add_subparsers(dest="recovery_command", required=True)
+    for name in ("release", "abandon"):
+        command = recovery_sub.add_parser(name)
+        command.add_argument("--policy", required=True)
+        command.add_argument("--evidence-root", required=True)
+        command.add_argument("--attempt-key", required=True)
+
     checkpoint = sub.add_parser("checkpoint")
     checkpoint.add_argument("--policy", required=True)
     checkpoint.add_argument("--evidence-root", required=True)
     checkpoint.add_argument("--output", required=True)
 
+    decide = sub.add_parser("decide")
+    decide.add_argument("--policy", required=True)
+    decide.add_argument("--evidence-root", required=True)
+    decide.add_argument("--entity-id", required=True)
+    decide.add_argument("--body", required=True)
+    decide.add_argument("--cited-result", action="append", required=True)
+    decide.add_argument("--cited-verification", action="append", required=True)
+
     review_view = sub.add_parser("review-view")
     review_view.add_argument("--policy", required=True)
     review_view.add_argument("--evidence-root", required=True)
     review_view.add_argument("--output", required=True)
+
+    panel = sub.add_parser("panel")
+    panel.add_argument("--policy", required=True)
+    panel.add_argument("--evidence-root", required=True)
+    panel.add_argument("--output", required=True)
 
     args = parser.parse_args(argv)
     if args.command == "transport-status":
@@ -87,16 +110,22 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write("\n")
             return 0
         if args.command == "retain":
+            if not policy.has("operator.retain"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot retain evidence.")
             payload = json.loads(Path(args.payload).read_text(encoding="utf-8"))
-            receipt = store.retain_observation(payload, operator_id=policy.operator_id)
+            from odsp.canonical import canonical_bytes, sha256_digest
+            from odsp.records import validate_observation
+
+            digest = sha256_digest(canonical_bytes(validate_observation(payload)))
             store.audit(
-                principal_id=policy.operator_id,
+                principal_id=policy.principal_id,
                 kind="retain",
                 tool="operator.retain",
                 code=None,
-                subject_digest=receipt["digest"],
-                detail={"kind": "observation"},
+                subject_digest=digest,
+                detail={"kind": "observation", "phase": "before_retain"},
             )
+            receipt = store.retain_observation(payload, operator_id=policy.principal_id)
             json.dump({"evidence_id": receipt["digest"], "kind": "observation"}, sys.stdout)
             sys.stdout.write("\n")
             return 0
@@ -109,26 +138,78 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write("\n")
             return 0
         if args.command == "recover":
-            receipt = store.hold_for_recovery(args.attempt_key)
+            if not policy.has("operator.recover"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot hold a run.")
+            receipt = store.hold_for_recovery(args.attempt_key, actor=policy.principal_id)
+            json.dump(receipt, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "recovery":
+            if not policy.has("operator.recover"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot recover a run.")
+            if args.recovery_command == "release":
+                receipt = store.release_recovery(args.attempt_key, actor=policy.principal_id)
+            else:
+                receipt = store.abandon_recovery(args.attempt_key, actor=policy.principal_id)
             json.dump(receipt, sys.stdout)
             sys.stdout.write("\n")
             return 0
         if args.command == "checkpoint":
+            if not policy.has("operator.checkpoint"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot write a checkpoint.")
             digest = store.write_checkpoint(Path(args.output))
             json.dump({"checkpoint_digest": digest}, sys.stdout)
             sys.stdout.write("\n")
             return 0
+        if args.command == "decide":
+            if not policy.has("operator.decision"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot write a decision.")
+            payload = json.loads(Path(args.body).read_text(encoding="utf-8"))
+            receipt = store.retain_stage(
+                "decision",
+                args.entity_id,
+                payload,
+                actor=policy.principal_id,
+                grants=policy.grants,
+                policy=policy,
+                cited_results=list(args.cited_result),
+                cited_verifications=list(args.cited_verification),
+            )
+            json.dump({"identity": receipt["identity"], "stage": "decision"}, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
         if args.command == "review-view":
-            rows = store._db.execute("SELECT review_id, status, subject_digest FROM reviews").fetchall()
+            rows = store.list_reviews()
             lines = [
                 "<!DOCTYPE html><html><head><title>ODSP reviews</title></head><body>",
                 "<h1>Held reviews</h1><p>Resolution is the operator CLI only.</p><ul>",
             ]
             for row in rows:
-                lines.append(f"<li>{row['review_id']} {row['status']} {row['subject_digest']}</li>")
+                lines.append(
+                    "<li>{review} {status} {subject}</li>".format(
+                        review=html.escape(str(row["review_id"]), quote=True),
+                        status=html.escape(str(row["status"]), quote=True),
+                        subject=html.escape(str(row["subject_digest"]), quote=True),
+                    )
+                )
+            lines.append("</ul><h2>Stage chain</h2><ul>")
+            for stage in stage_rows(store):
+                lines.append(
+                    "<li>{entity} {name} {identity}</li>".format(
+                        entity=html.escape(str(stage["entity_id"]), quote=True),
+                        name=html.escape(str(stage["stage"]), quote=True),
+                        identity=html.escape(str(stage["identity"]), quote=True),
+                    )
+                )
             lines.append("</ul></body></html>")
             Path(args.output).write_text("".join(lines), encoding="utf-8")
             json.dump({"reviews": len(rows)}, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "panel":
+            document = views(store)
+            Path(args.output).write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
+            json.dump({"views": ["map", "graph", "timeline"], "resolves_reviews": False}, sys.stdout)
             sys.stdout.write("\n")
             return 0
         if args.command == "audit":

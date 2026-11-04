@@ -23,10 +23,19 @@ class OperatorDurabilityTest(OdspTest):
             detail={"marker": "checkpoint"},
         )
         archive = world.root / "checkpoint.tar"
-        world.store.write_checkpoint(archive)
-        restored = Store.restore_checkpoint(archive, world.root / "restored")
+        digest = world.store.write_checkpoint(archive)
+        with self.assertRaises(Exception) as bad:
+            Store.restore_checkpoint(archive, world.root / "bad", expected_digest="sha256:" + "00" * 32)
+        self.assertEqual(getattr(bad.exception, "code", None), "digest_mismatch")
+        restored = Store.restore_checkpoint(archive, world.root / "restored", expected_digest=digest)
         self.addCleanup(restored.close)
         self.assertEqual(restored.read_blob(evidence_id), world.store.read_blob(evidence_id))
+        blob = world.store.blob_path(evidence_id)
+        blob.unlink()
+        blob.symlink_to("/etc/hostname")
+        with self.assertRaises(Exception) as linked:
+            world.store.read_blob(evidence_id)
+        self.assertEqual(getattr(linked.exception, "code", None), "store_unsafe")
         self.assertTrue(restored.journal_consistent())
 
     def test_recovery_hold_is_not_resumed(self) -> None:
@@ -34,7 +43,7 @@ class OperatorDurabilityTest(OdspTest):
         plan = "sha256:" + "ab" * 32
         mode, _created = world.store.claim_run(attempt_key="stuck", plan_digest=plan, principal_id="model.survey")
         self.assertEqual(mode, "execute")
-        held = world.store.hold_for_recovery("stuck")
+        held = world.store.hold_for_recovery("stuck", actor="operator.duty")
         self.assertEqual(held["status"], "recovery_hold")
         with self.assertRaises(Exception) as caught:
             world.store.claim_run(attempt_key="stuck", plan_digest=plan, principal_id="model.survey")
@@ -67,7 +76,7 @@ class OperatorDurabilityTest(OdspTest):
         self.assertIn(review["review_id"], html)
         self.assertNotIn("<form", html)
         self.assertTrue(Path(output).is_file())
-        code = main(
+        refused = main(
             [
                 "review",
                 "resolve",
@@ -83,8 +92,12 @@ class OperatorDurabilityTest(OdspTest):
                 "operator decision",
             ]
         )
-        self.assertEqual(code, 0)
-        row = world.store._db.execute("SELECT status FROM reviews WHERE review_id = ?", (review["review_id"],)).fetchone()
-        self.assertEqual(row["status"], "accepted")
+        self.assertEqual(refused, 2)
+        self.assertEqual(world.store.review_owner(review["review_id"]), "model.survey")
+        self.assertEqual(world.store.get_review(review["review_id"], "model.survey")["status"], "pending")
+        retained = main(
+            ["retain", "--policy", str(world.policy_path), "--evidence-root", str(world.store.root), "--payload", str(world.policy_path)]
+        )
+        self.assertEqual(retained, 2)
         html = output.read_text(encoding="utf-8")
         self.assertNotIn("<form", html)

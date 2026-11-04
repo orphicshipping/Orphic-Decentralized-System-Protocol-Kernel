@@ -3,6 +3,33 @@
   "origin": "internal",
   "pilot_repository": "https://github.com/orphicsystems/Orphic-Decentralized-System-Pilot",
   "pilot_commit": "34361b982537e1d9b9cbf7aad5ed9b99cff3887f",
+  "external_repositories": [
+    {
+      "id": "rci",
+      "previous": "atomtrapping/Notations-Metrology-Adapter",
+      "repository": "orphicsystems/Notations-Metrology-Adapter",
+      "revision": "f863bdd69d49224e0cdc871943bbb052e5b0a975",
+      "flagged": true,
+      "note": "FLAGGED pin change. The repository was renamed. The attached mirror at this revision supplies the linear calibration adapter."
+    },
+    {
+      "id": "jspt",
+      "previous": "atomtrapping/Notations-Sensitivity-Testbed",
+      "repository": "orphicsystems/Notations-Sensitivity-Testbed",
+      "revision": "d910f5a1d7f6dd5f2dd87dfca66990f714f97b18",
+      "flagged": true,
+      "note": "FLAGGED pin change. The repository was renamed. The attached mirror at this revision supplies first-order covariance propagation."
+    },
+    {
+      "id": "gsc.rs",
+      "previous": "giasonpooni/Geospatial-Systems-Compiler",
+      "repository": "orphicsystems/Notations-FrameMapper-RunTime",
+      "revision": "056dd42cce3131d772273aa41ad232e79ac3e729",
+      "source_root": "tools/ciw-rs",
+      "flagged": true,
+      "note": "FLAGGED pin change. The repository was renamed. The attached mirror contains tools/ciw-rs only. The local-frame modules are not in that subset."
+    }
+  ],
   "canonical": {
     "source": "src/odsp/canonical.py",
     "sha256": "cc05dc27bdc5e243e60a5303fa4c889c73644316dc0ef0c3e1c17063e9f38230",
@@ -53,11 +80,11 @@
       "note": "FLAGGED alignment. Pilot spatial_records.py requires pyproj 3.7.2 (not declared in the pilot pyproject). This pin is that wheel and the PROJ 9.5.1 proj.db it ships. The earlier internal pin was 3.8.0 / PROJ 9.8.1. No runtime grid download. The coordinate check is the PROJ webmerc worked example (2 49 -> 222638.98 6274861.39), which is our CRS-to-CRS path. The pilot has no CRS-to-CRS covariance source; its PROJ string is local-frame ENU."
     },
     {
-      "id": "geo.control_reconcile@1.0.0",
+      "id": "geo.control_reconcile@1.0.1",
       "name": "geo.control_reconcile",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "source": "src/odsp/instruments/control_reconcile.py",
-      "source_sha256": "c87a19c1c9535abc2cf6917628231c355f1dc6227745d1a8c7e150a179e3594b",
+      "source_sha256": "a69aa21e035555fe167428c8aaa34c49e63876321c51b7b551023f763554e522",
       "canonical_sha256": "cc05dc27bdc5e243e60a5303fa4c889c73644316dc0ef0c3e1c17063e9f38230",
       "entry": "control_reconcile.py",
       "needs_pyproj": false,
@@ -66,7 +93,7 @@
       "capture_type": "geo.gnss_rtk",
       "models": [],
       "flagged": true,
-      "note": "FLAGGED. Critical value is the pilot fluid_experiment_statistics.critical_value(0.05, 2), which rounds to the NIST/SEMATECH 5.991 table entry. No GNSS residual vector exists in the pilot. Aggregate chi-square is the sum across points, df = 2 per point."
+      "note": "FLAGGED pin change. main 6b10607 recorded @1.0.0 as b4d061cf3dab86b29fb48f649fbc9673a6d44314821ce37c6042ecec00a283f6. This head's source is a69aa21e035555fe167428c8aaa34c49e63876321c51b7b551023f763554e522 and adds aggregate_chi_square, aggregate_degrees_of_freedom, and aggregate_critical. Critical value is still critical_value(0.05, df)."
     },
     {
       "id": "geo.epoch_change@1.0.0",
@@ -98,7 +125,7 @@
       "capture_type": "geo.raster",
       "models": [],
       "flagged": true,
-      "note": "FLAGGED subset. NDVI only. The GSC raster provider pin 056dd42 is not executed; that worker revision is external."
+      "note": "FLAGGED subset. NDVI formula only. The FrameMapper raster kernel is qualified separately on the synthetic window. This instrument does not open GeoTIFF bytes."
     },
     {
       "id": "geo.cloud_qa@1.0.0",

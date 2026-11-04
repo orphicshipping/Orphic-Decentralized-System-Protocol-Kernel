@@ -14,18 +14,18 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from importlib.resources import files
 from dataclasses import dataclass
 from pathlib import Path
 
 from odsp.refusals import PIN_MISMATCH, Refusal
 
 _PACKAGE = Path(__file__).resolve().parent
-_PIN_FILE = _PACKAGE / "pins.json"
 _CANONICAL = _PACKAGE / "canonical.py"
 _FIXED_SOURCE = {
     "physical.covariance_propagate@1.0.1": _PACKAGE / "instruments" / "covariance.py",
     "geo.crs_reproject@1.0.0": _PACKAGE / "instruments" / "crs_reproject.py",
-    "geo.control_reconcile@1.0.0": _PACKAGE / "instruments" / "control_reconcile.py",
+    "geo.control_reconcile@1.0.1": _PACKAGE / "instruments" / "control_reconcile.py",
     "geo.epoch_change@1.0.0": _PACKAGE / "instruments" / "epoch_change.py",
     "geo.band_index@1.0.0": _PACKAGE / "instruments" / "band_index.py",
     "geo.cloud_qa@1.0.0": _PACKAGE / "instruments" / "cloud_qa.py",
@@ -56,13 +56,19 @@ class InstrumentPin:
 
 
 def _load_raw() -> dict:
-    raw = json.loads(_PIN_FILE.read_text(encoding="utf-8"))
+    raw = json.loads(files("odsp").joinpath("pins.json").read_text(encoding="utf-8"))
     if raw.get("schema") != "odsp.instrument_pins.v1" or raw.get("origin") != "internal":
         raise PinError("Instrument pin file is not the internal pin set.")
     if raw.get("pilot_commit") != _PILOT_COMMIT:
         raise PinError("Pilot commit is not the verified mirror SHA.")
     if raw.get("pilot_repository") != "https://github.com/orphicsystems/Orphic-Decentralized-System-Pilot":
         raise PinError("Pilot repository URL is not the renamed corpus.")
+    renamed = raw.get("external_repositories")
+    if not isinstance(renamed, list) or not renamed:
+        raise PinError("Renamed external repositories are not pinned.")
+    for item in renamed:
+        if item.get("flagged") is not True or not item.get("previous") or not item.get("repository") or not item.get("revision"):
+            raise PinError("An external repository rename is not a flagged pin change.")
     canonical = raw.get("canonical")
     if not isinstance(canonical, dict) or canonical.get("source") != "src/odsp/canonical.py":
         raise PinError("Canonical encoder pin is missing.")
@@ -160,7 +166,7 @@ def verify_proj_runtime() -> Path:
     prefix = pyproj_prefix()
     if prefix is None:
         raise Refusal(PIN_MISMATCH, "Pinned pyproj runtime is not installed.")
-    raw = json.loads(_PIN_FILE.read_text(encoding="utf-8"))
+    raw = json.loads(files("odsp").joinpath("pins.json").read_text(encoding="utf-8"))
     geo = next(item for item in raw["instruments"] if item["id"] == "geo.crs_reproject@1.0.0")
     database = prefix / "pyproj" / "proj_dir" / "share" / "proj" / "proj.db"
     if database.is_symlink() or not database.is_file():

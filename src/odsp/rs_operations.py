@@ -2,10 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """GSC raster request and result checks.
 
-Adapted from the pilot src/ciw/rs_operations.py. This module does not import
-GDAL or rasterio and does not execute the external worker. The worker checkout
-is the pin in examples/spatial/rs-provider-pin.json. A read-only clone of that
-repository was refused by GitHub.
+Adapted from the pilot src/ciw/rs_operations.py. The declared-window NDVI
+kernel is odsp.rs_raster. This module does not import GDAL or rasterio.
 """
 
 from __future__ import annotations
@@ -16,18 +14,15 @@ import re
 from typing import Any
 
 from odsp.canonical import digest_of
+from odsp.rs_raster import FORMULA, PREVIOUS_REPOSITORY, REPOSITORY, REVISION
 
 PROVIDER = "GSC.RS"
-PIN_REPOSITORY = "giasonpooni/Geospatial-Systems-Compiler"
-PIN_REVISION = "056dd42cce3131d772273aa41ad232e79ac3e729"
+PIN_REPOSITORY = REPOSITORY
+PIN_PREVIOUS_REPOSITORY = PREVIOUS_REPOSITORY
+PIN_REVISION = REVISION
 PIN_SOURCE_ROOT = "tools/ciw-rs"
 OPERATIONS = ("rs.scene.inspect.v1", "rs.index.ndvi.v1")
-NDVI_FORMULA = "(scaled_nir-scaled_red)/(scaled_nir+scaled_red)"
-# Exact failure from `git ls-remote https://github.com/giasonpooni/Geospatial-Systems-Compiler.git`.
-WORKER_BLOCKED = (
-    "remote: Repository not found. fatal: repository "
-    "'https://github.com/giasonpooni/Geospatial-Systems-Compiler.git/' not found"
-)
+NDVI_FORMULA = FORMULA
 ROOMS = frozenset({"PAYLOAD", "TRADEWIND", "LANDSHARK"})
 ENTITY_KINDS = frozenset({"organization", "site", "shipment"})
 
@@ -49,7 +44,13 @@ def validate_pin(pin: dict[str, Any]) -> dict[str, Any]:
     _need(pin.get("source_root") == PIN_SOURCE_ROOT, "rs_binding_mismatch", "RS pin source root differs")
     _need(tuple(pin.get("operations", ())) == OPERATIONS, "rs_operation_unavailable", "RS pin operations differ")
     _need(pin.get("admission") == "not_performed" and pin.get("release") == "not_performed", "rs_authority_escalation", "An RS pin grants no admission")
-    return {"repository": PIN_REPOSITORY, "revision": PIN_REVISION, "worker": "blocked", "error": WORKER_BLOCKED}
+    return {
+        "repository": PIN_REPOSITORY,
+        "previous_repository": PIN_PREVIOUS_REPOSITORY,
+        "revision": PIN_REVISION,
+        "worker": "declared_window",
+        "cog_io": "not_executed",
+    }
 
 
 def validate_request(operation_id: str, parameters: dict[str, Any]) -> None:
@@ -116,7 +117,7 @@ def validate_specialist_result(result: dict[str, Any]) -> dict[str, Any]:
         "formula": NDVI_FORMULA,
         "pin_revision": PIN_REVISION,
         "executed_worker": False,
-        "worker_blocked": WORKER_BLOCKED,
+        "worker": "declared_window",
     }
 
 

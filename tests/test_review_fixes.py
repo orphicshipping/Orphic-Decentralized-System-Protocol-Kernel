@@ -465,7 +465,7 @@ class ReviewFixTest(OdspTest):
         self.assertEqual(getattr(swapped.exception, "code", None), STORE_UNSAFE)
         self.assertEqual(list(outside.iterdir()), [])
 
-    def test_dead_owner_is_taken_over_and_unknown_owner_waits(self) -> None:
+    def test_dead_owner_and_unknown_owner_are_held(self) -> None:
         from odsp.canonical import canonical_bytes
 
         world = self.world(grants=["capabilities.list"])
@@ -491,18 +491,13 @@ class ReviewFixTest(OdspTest):
                 "live",
             ),
         )
-        mode, taken = world.store.claim_run(attempt_key="live", plan_digest=plan, principal_id="model.survey")
-        self.assertEqual(mode, "execute")
-        self.assertNotEqual(taken, created)
-        self.assertFalse(
-            world.store.finish_run(
-                attempt_key="live",
-                created_at=created,
-                status="failed",
-                result_digest=None,
-                detail={"phase": "stale"},
-            )
-        )
+        with self.assertRaises(Exception) as held:
+            world.store.claim_run(attempt_key="live", plan_digest=plan, principal_id="model.survey")
+        self.assertEqual(getattr(held.exception, "code", None), "recovery_hold")
+        released = world.store.release_recovery("live", actor="operator.review")
+        self.assertEqual(released["status"], "claimed")
+        self.assertEqual(released["owner"], "operator.review")
+        self.assertNotEqual(world.store.get_run("live")["created_at"], created)
         mode, _fresh = world.store.claim_run(attempt_key="anon", plan_digest=plan, principal_id="model.survey")
         self.assertEqual(mode, "execute")
         world.store._db.execute(
@@ -511,6 +506,15 @@ class ReviewFixTest(OdspTest):
         )
         mode, _again = world.store.claim_run(attempt_key="anon", plan_digest=plan, principal_id="model.survey")
         self.assertEqual(mode, "wait")
+        world.store._db.execute(
+            "UPDATE runs SET created_at = ? WHERE attempt_key = ?",
+            ("2000-01-01T00:00:00.000000Z", "anon"),
+        )
+        world.store._db.commit()
+        with self.assertRaises(Exception) as expired:
+            world.store.claim_run(attempt_key="anon", plan_digest=plan, principal_id="model.survey")
+        self.assertEqual(getattr(expired.exception, "code", None), "recovery_hold")
+        self.assertEqual(world.store.get_run("anon")["status"], "recovery_hold")
 
     def test_commit_failure_after_jsonl_append_is_rolled_back(self) -> None:
         import sqlite3

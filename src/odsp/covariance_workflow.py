@@ -10,13 +10,14 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from odsp.propagated import first_order_covariance
+
 JSPT_OPERATION = "jspt.covariance-propagate.v1"
+JSPT_REPOSITORY = "orphicsystems/Notations-Sensitivity-Testbed"
+JSPT_REVISION = "d910f5a1d7f6dd5f2dd87dfca66990f714f97b18"
+JSPT_PREVIOUS_REPOSITORY = "atomtrapping/Notations-Sensitivity-Testbed"
 MAP_FIELDS = {"jacobian", "output_quantity_ids", "output_units", "output_frame", "output_reference_values", "map_kind"}
 PARAMETER_FIELDS = MAP_FIELDS | {"source_result_id", "source_artifact", "source_covariance"}
-JSPT_CLONE_ERROR = (
-    "remote: Repository not found. fatal: repository "
-    "'https://github.com/atomtrapping/Notations-Sensitivity-Testbed.git/' not found"
-)
 
 
 def result_covariance(result: dict[str, Any], name: str) -> dict[str, Any]:
@@ -49,5 +50,20 @@ def validate_source_link(parameters: dict[str, Any], results: dict[str, Any]) ->
         raise ValueError("Covariance source artifact differs from its retained result")
 
 
-def execute_covariance(*_args: object, **_kwargs: object) -> dict[str, Any]:
-    raise RuntimeError("JSPT covariance execution blocked: " + JSPT_CLONE_ERROR)
+def execute_covariance(parameters: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(parameters, dict) or "jacobian" not in parameters:
+        raise ValueError("Covariance execution needs a declared Jacobian and covariance")
+    matrix = parameters.get("covariance", parameters.get("source_covariance"))
+    if isinstance(matrix, dict):
+        matrix = matrix.get("matrix")
+    if not isinstance(matrix, list):
+        raise ValueError("Covariance execution needs a declared Jacobian and covariance")
+    propagated = first_order_covariance(parameters["jacobian"], matrix)
+    return {
+        "operation_id": JSPT_OPERATION,
+        "repository": JSPT_REPOSITORY,
+        "previous_repository": JSPT_PREVIOUS_REPOSITORY,
+        "revision": JSPT_REVISION,
+        "matrix": propagated,
+        "authorizes_execution": False,
+    }

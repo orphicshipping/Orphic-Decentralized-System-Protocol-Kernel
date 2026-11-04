@@ -49,8 +49,12 @@ def execute(registry: OperationRegistry, run: dict[str, Any], operation_id: str,
         execution["status"] = "ok"
         execution["result"] = data
         execution["runtime"] = operation.runtime_identity()
-    except RegistryRefusal as exc:
-        execution["refusal"] = {"code": exc.code, "message": str(exc)}
-    except (ValueError, TypeError, KeyError) as exc:
-        execution["refusal"] = {"code": "invalid_operation", "message": str(exc)}
+    except (RegistryRefusal, ValueError, TypeError, KeyError) as exc:
+        code = exc.code if isinstance(exc, RegistryRefusal) else "invalid_operation"
+        execution["refusal"] = {
+            "status": "refused",
+            "code": code,
+            "message": str(exc),
+            "authorizes_execution": False,
+        }
     return seal(execution)

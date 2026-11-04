@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+from odsp.canonical import digest_of
+from odsp.instruments.covariance import validate_capture
 from odsp.pilot_records import validate_run_structure
 from odsp.process_policy import ProcessPolicy, ProcessPolicyHeld
 from odsp.registry import default_registry
 from odsp.runner import check_seal, execute
 from odsp.service_admit import admit_arguments
-from tests.support import OdspTest
+from tests.support import CAPTURE, OdspTest
 
 
 def _run() -> dict:
@@ -35,10 +37,48 @@ class W1PortTest(OdspTest):
         self.assertIn("physical.covariance_propagate@1.0.1", names)
         self.assertNotIn("particles.hoomd-md.v1", names)
         self.assertNotIn("data.assess-polymer-cycle.v1", names)
-        sealed = execute(registry, _run(), "physical.covariance_propagate@1.0.1", {"model": "identity"})
+        capture = validate_capture(CAPTURE)
+        job = {
+            "instrument_id": "physical.covariance_propagate@1.0.1",
+            "parameters": {"model": "identity"},
+            "capture": capture,
+            "input_digest": digest_of(capture),
+        }
+        sealed = execute(registry, _run(), "physical.covariance_propagate@1.0.1", {"job": job})
         check_seal(sealed)
         self.assertEqual(sealed["status"], "ok")
-        self.assertEqual(sealed["result"]["executed_by"], "declared")
+        self.assertEqual(sealed["result"]["executed_by"], "physical.covariance_propagate@1.0.1")
+        self.assertEqual(sealed["result"]["execution"], "in_process")
+        self.assertEqual(sealed["runtime"]["execution"], "in_process")
+        self.assertNotIn("sandbox", sealed["runtime"])
+        self.assertEqual(sealed["result"]["stations"][0]["mean_m"], capture["stations"][0]["mean_m"])
+        refused = execute(registry, _run(), "missing.operation.v1", {})
+        self.assertEqual(refused["status"], "refused")
+        self.assertEqual(
+            refused["refusal"],
+            {
+                "status": "refused",
+                "code": "operation_unavailable",
+                "message": "operation_unavailable",
+                "authorizes_execution": False,
+            },
+        )
+
+    def test_declared_band_result_is_not_accepted_on_needs_review_alone(self) -> None:
+        from odsp.instrument_contracts import accept_result
+        from odsp.refusals import Refusal
+
+        body = {
+            "instrument_id": "geo.band_index@1.0.0",
+            "evidence_ids": ["sha256:" + ("ab" * 32)],
+            "parameters": {"index": "ndvi"},
+        }
+        with self.assertRaises(Refusal):
+            accept_result(
+                {"instrument_id": body["instrument_id"], "needs_review": True},
+                body=body,
+                captures=[],
+            )
 
     def test_bubblewrap_is_optional_and_pivot_root_stays_the_default(self) -> None:
         limits = ProcessPolicy()

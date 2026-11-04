@@ -21,7 +21,7 @@ _PUBLISHED_NORTHING_M = 6274861.39
 # NIST/SEMATECH e-Handbook 1.3.6.7.4, nu=2, P(chi-square < critical) = 0.95.
 _NIST_CRITICAL = 5.991
 _GEO_INSTRUMENTS = [INSTRUMENT, REPROJECT_ID, RECONCILE_ID]
-_PREFIX = Path.home() / ".odsp-pin"
+_PREFIX = Path(os.environ.get("ODSP_PYPROJ_PREFIX", str(Path.home() / ".odsp-pin")))
 
 
 def _matrix(east: float, north: float, up: float) -> list[list[float]]:
@@ -52,7 +52,8 @@ class GeoCoreTest(OdspTest):
         self.assertEqual(CHI_SQUARE_95_DF2, critical_value(0.05, 2))
         self.assertAlmostEqual(round(CHI_SQUARE_95_DF2, 3), _NIST_CRITICAL, places=3)
         if not (_PREFIX / "pyproj").is_dir():
-            self.fail("pinned pyproj is not installed under ~/.odsp-pin")
+            self.fail("pinned pyproj is not installed under " + str(_PREFIX))
+        previous_prefix = os.environ.get("ODSP_PYPROJ_PREFIX")
         os.environ["ODSP_PYPROJ_PREFIX"] = str(_PREFIX)
         model = self.world(instruments=_GEO_INSTRUMENTS)
         operator = self.world(
@@ -79,21 +80,28 @@ class GeoCoreTest(OdspTest):
         )
         operator.facade.admit_plan(created["plan_id"], created["digest"])
         sys.path.insert(0, str(_PREFIX))
-        import pyproj
-
-        original = pyproj.Transformer.from_crs
-
-        def _host_must_not_run(*_args: object, **_kwargs: object) -> None:
-            raise AssertionError("the facade called pyproj in-process")
-
-        pyproj.Transformer.from_crs = _host_must_not_run  # type: ignore[method-assign]
         try:
-            run = model.facade.call(
-                "run_submit",
-                {"plan_id": created["plan_id"], "attempt_key": "reproject-published"},
-            )
+            import pyproj
+
+            original = pyproj.Transformer.from_crs
+
+            def _host_must_not_run(*_args: object, **_kwargs: object) -> None:
+                raise AssertionError("the facade called pyproj in-process")
+
+            pyproj.Transformer.from_crs = _host_must_not_run  # type: ignore[method-assign]
+            try:
+                run = model.facade.call(
+                    "run_submit",
+                    {"plan_id": created["plan_id"], "attempt_key": "reproject-published"},
+                )
+            finally:
+                pyproj.Transformer.from_crs = original  # type: ignore[method-assign]
         finally:
-            pyproj.Transformer.from_crs = original  # type: ignore[method-assign]
+            sys.path.remove(str(_PREFIX))
+            if previous_prefix is None:
+                os.environ.pop("ODSP_PYPROJ_PREFIX", None)
+            else:
+                os.environ["ODSP_PYPROJ_PREFIX"] = previous_prefix
         self.assertEqual(run["status"], "succeeded")
         payload = model.facade.call("evidence_get", {"evidence_id": run["result_id"]})["payload"]
         point = payload["points"][0]

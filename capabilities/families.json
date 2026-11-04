@@ -25,9 +25,15 @@
       "name": "Geographic and remote sensing",
       "capabilities": [
         {
+          "id": "geo.control_reconcile",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "geo.control_reconcile@1.0.1 flagged; tests/test_geo.py aggregate chi-square; main @1.0.0 was b4d061cf",
+          "pilot_source": "src/ciw/fluid_experiment_statistics.py"
+        },
+        {
           "id": "geo.crs_reproject",
-          "status": "QUALIFIED",
-          "evidence": "tests/test_geo.py Web Mercator vector at 6b10607",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_geo.py Web Mercator vector; CI startup_failure is an owner account block, so this is not a green-CI receipt",
           "pilot_source": "src/ciw/spatial_records.py"
         },
         {
@@ -38,8 +44,8 @@
         },
         {
           "id": "geo.rs_worker",
-          "status": "SPECIFIED",
-          "evidence": "tests/test_w3_ports.py contract vector; worker checkout 404",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_external_pins.py synthetic window mean 6/13; COG byte IO not executed",
           "pilot_source": "src/ciw/rs_operations.py"
         }
       ]
@@ -99,7 +105,7 @@
         {
           "id": "engineering.native_design_execution",
           "status": "SPECIFIED",
-          "evidence": "RCI clone 404 recorded in src/odsp/identified_design.py",
+          "evidence": "Notations-Metrology-Adapter@f863bdd is the calibration adapter and has no design executor",
           "pilot_source": "src/ciw/identified_design.py"
         }
       ]
@@ -134,20 +140,20 @@
         },
         {
           "id": "materials.cantera_import",
-          "status": "QUALIFIED",
-          "evidence": "tests/fixtures/runtime-qualification.json cantera 3.2.0",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_runtime_qualification.py local import of cantera 3.2.0; no green CI receipt",
           "pilot_source": "src/ciw/native-interop-runtimes.json"
         },
         {
           "id": "materials.julia_import",
-          "status": "QUALIFIED",
-          "evidence": "tests/fixtures/runtime-qualification.json julia 1.10.12",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_runtime_qualification.py local julia version 1.10.12; no green CI receipt",
           "pilot_source": "src/ciw/native-interop-runtimes.json"
         },
         {
           "id": "materials.hoomd",
           "status": "SPECIFIED",
-          "evidence": "tests/fixtures/runtime-qualification.json no matching distribution for hoomd==7.2.0",
+          "evidence": "tests/fixtures/runtime-qualification.json Could not find a version that satisfies hoomd==7.2.0",
           "pilot_source": "src/ciw/hoomd_contract.py"
         },
         {
@@ -165,7 +171,7 @@
         {
           "id": "math.covariance_propagation",
           "status": "QUALIFIED",
-          "evidence": "tests/test_e2e.py identity model",
+          "evidence": "tests.test_e2e.EndToEndTest.test_inspect_plan_admit_run_retain_compare_review at 3ff6fda: identity trace 0.875, scale_half trace 0.21875, delta -0.65625",
           "pilot_source": "src/ciw/covariance_artifact checks"
         },
         {
@@ -207,7 +213,7 @@
         {
           "id": "firm.operator_decision",
           "status": "IMPLEMENTED-LOCAL",
-          "evidence": "tests/test_stages.py operator-only decision",
+          "evidence": "tests/test_stages.py operator.decision grant; a model policy cannot decide",
           "pilot_source": null
         },
         {

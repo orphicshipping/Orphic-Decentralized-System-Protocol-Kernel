@@ -20,10 +20,26 @@ TOOLS: dict[str, str] = {
     "review_status": "review.read",
 }
 
-# Operator CLI only. A launch policy may hold this grant only by itself.
+# Operator CLI only. These cannot be combined with a model grant.
 ADMIT_GRANT = "plan.admit"
+OPERATOR_GRANTS = frozenset(
+    {
+        ADMIT_GRANT,
+        "operator.retain",
+        "operator.review_resolve",
+        "operator.decision",
+        "operator.recover",
+        "operator.checkpoint",
+        "stage.evidence",
+        "stage.admit",
+        "stage.representation",
+        "stage.computation",
+        "stage.result",
+        "stage.verification",
+    }
+)
 MODEL_GRANTS = frozenset(TOOLS.values())
-KNOWN_GRANTS = MODEL_GRANTS | frozenset({ADMIT_GRANT})
+KNOWN_GRANTS = MODEL_GRANTS | OPERATOR_GRANTS
 
 # Shared with the facade so the published schema and the checks cannot drift.
 ATTEMPT_KEY_PATTERN = r"^[A-Za-z0-9._:-]{1,80}$"

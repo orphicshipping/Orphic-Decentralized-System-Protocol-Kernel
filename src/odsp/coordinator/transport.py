@@ -31,7 +31,11 @@ class NatsTransport:
         self.url = url
 
     def publish(self, subject: str, body: bytes) -> None:
+        import re
         import socket
+
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]{0,127}", subject) is None:
+            raise ValueError("invalid nats subject")
         from urllib.parse import urlparse
 
         parsed = urlparse(self.url)

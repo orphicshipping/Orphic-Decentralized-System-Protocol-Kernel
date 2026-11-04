@@ -22,12 +22,15 @@ from typing import Any
 from odsp.audit_chain import GENESIS, AuditChainError, link_event, verify_lines
 from odsp.canonical import canonical_bytes, sha256_digest
 from odsp.isolation import INSTRUMENT_TIMEOUT_SECONDS, PROBE_TIMEOUT_SECONDS
+from odsp.policy import Policy
 from odsp.records import validate_observation
 from odsp.refusals import (
     ATTEMPT_CONFLICT,
     ATTEMPT_LIMIT,
+    DECISION_FORBIDDEN,
     DIGEST_MISMATCH,
     INVALID_ARGUMENT,
+    MISSING_GRANT,
     NOT_FOUND,
     RECOVERY_HOLD,
     Refusal,
@@ -49,6 +52,15 @@ class JournalError(Exception):
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _write_all(fd: int, payload: bytes) -> None:
+    pending = payload
+    while pending:
+        count = os.write(fd, pending)
+        if count <= 0:
+            raise OSError("short write made no progress")
+        pending = pending[count:]
 
 
 def _claim_stamp() -> str:
@@ -241,19 +253,27 @@ class Store:
         body: dict[str, Any],
         *,
         actor: str,
-        operator_id: str,
+        grants: frozenset[str] | set[str],
+        policy: Policy | None = None,
         cited_results: list[str] | None = None,
         cited_verifications: list[str] | None = None,
     ) -> dict[str, Any]:
+        effective = grants
+        if stage == "decision":
+            if not isinstance(policy, Policy) or actor != policy.principal_id or not policy.has("operator.decision"):
+                raise Refusal(DECISION_FORBIDDEN, "A decision is written by a loaded operator policy.")
+            effective = policy.grants
         prepared = prepare_stage(
             stage,
             entity_id,
             body,
             actor=actor,
-            operator_id=operator_id,
+            grants=effective,
             cited_results=cited_results,
             cited_verifications=cited_verifications,
         )
+        if prepared["grant"] not in effective:
+            raise Refusal(MISSING_GRANT, "The authenticated principal does not hold that stage grant.")
         if stage == "decision":
             for digest in [*prepared["cited_results"], *prepared["cited_verifications"]]:
                 row = self._db.execute("SELECT stage FROM stages WHERE identity = ?", (digest,)).fetchone()
@@ -262,6 +282,14 @@ class Store:
                     raise Refusal(INVALID_ARGUMENT, "A decision citation is not a retained result or verification.")
         identity = prepared["identity"]
         raw = prepared.pop("bytes")
+        self.audit(
+            principal_id=actor,
+            kind="stage",
+            tool=prepared["grant"],
+            code=None,
+            subject_digest=identity,
+            detail={"stage": stage, "entity_id": entity_id, "phase": "before_retain"},
+        )
         self._publish_blob(self.hex_digest(identity), raw)
         created_at = _now()
         with self._lock:
@@ -272,14 +300,6 @@ class Store:
                     (identity, stage, entity_id, prepared["grant"], actor, created_at),
                 )
                 self._db.commit()
-        self.audit(
-            principal_id=actor,
-            kind="stage",
-            tool=prepared["grant"],
-            code=None,
-            subject_digest=identity,
-            detail={"stage": stage, "entity_id": entity_id},
-        )
         return {"identity": identity, "stage": stage, "grant": prepared["grant"], "entity_id": entity_id}
 
     def retain_observation(self, payload: Any, *, operator_id: str) -> dict[str, Any]:
@@ -353,18 +373,31 @@ class Store:
         if path.exists():
             return
         data = canonical_bytes(receipt)
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o444)
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o444)
         try:
-            os.write(fd, data)
+            _write_all(fd, data)
             os.fsync(fd)
         finally:
             os.close(fd)
 
     def read_blob(self, digest: str) -> bytes:
         path = self.blob_path(digest)
-        if not path.is_file():
-            raise Refusal(NOT_FOUND, "No artifact is stored under that id.")
-        return path.read_bytes()
+        if path.is_symlink():
+            raise Refusal(STORE_UNSAFE, "A stored blob is a symlink.")
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError as exc:
+            raise Refusal(NOT_FOUND, "No artifact is stored under that id.") from exc
+        try:
+            chunks: list[bytes] = []
+            while True:
+                block = os.read(fd, 1024 * 1024)
+                if not block:
+                    break
+                chunks.append(block)
+        finally:
+            os.close(fd)
+        return b"".join(chunks)
 
     def read_receipt(self, digest: str) -> dict[str, Any]:
         path = self.receipt_path(digest)
@@ -484,9 +517,10 @@ class Store:
         when that attempt already finished, or ("wait", None) when another
         caller owns a live claim. IntegrityError from a lost insert is a wait
         or a replay, never a second execution. A plan may have at most
-        MAX_ATTEMPTS_PER_PLAN distinct attempt keys. A claim whose recorded
-        owner is still alive is never taken over. A dead owner is. A claim
-        with no owner identity is taken over only after CLAIM_TTL_SECONDS.
+        MAX_ATTEMPTS_PER_PLAN distinct attempt keys.         A claim whose recorded
+        owner is still alive is never taken over. A dead owner is held. A claim
+        with no owner identity waits until CLAIM_TTL_SECONDS and is then held.
+        It is never taken over.
         """
         now = _claim_stamp()
         with self._lock:
@@ -539,18 +573,14 @@ class Store:
                 if not _identity_known(detail) and not _claim_expired(row["created_at"]):
                     self._db.rollback()
                     return ("wait", None)
-                cursor = self._db.execute(
-                    """
-                    UPDATE runs SET created_at = ?, detail = ?
-                    WHERE attempt_key = ? AND status = 'claimed'
-                    """,
-                    (now, canonical_bytes(_claim_detail()).decode("ascii"), attempt_key),
+                self._db.execute(
+                    "UPDATE runs SET status = 'recovery_hold' WHERE attempt_key = ? AND status = 'claimed'",
+                    (attempt_key,),
                 )
-                if cursor.rowcount != 1:
-                    self._db.rollback()
-                    return ("wait", None)
                 self._db.commit()
-                return ("execute", now)
+                if _identity_known(detail):
+                    raise Refusal(RECOVERY_HOLD, "The previous owner is gone. The run is held for the operator.")
+                raise Refusal(RECOVERY_HOLD, "The claim has no owner identity. The run is held for the operator.")
             except Refusal:
                 raise
             except sqlite3.IntegrityError:
@@ -603,6 +633,21 @@ class Store:
         with self._cv:
             self._cv.wait(timeout=timeout)
 
+    def list_reviews(self) -> list[dict[str, Any]]:
+        rows = self._db.execute(
+            "SELECT review_id, status, subject_digest FROM reviews ORDER BY review_id"
+        ).fetchall()
+        return [
+            {"review_id": row["review_id"], "status": row["status"], "subject_digest": row["subject_digest"]}
+            for row in rows
+        ]
+
+    def list_stages(self) -> list[dict[str, Any]]:
+        rows = self._db.execute(
+            "SELECT identity, stage, entity_id, grant_name, actor, created_at FROM stages ORDER BY created_at, identity"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     def put_review(self, *, review_id: str, principal_id: str, subject_digest: str, note: str) -> dict[str, Any]:
         created_at = _now()
         with self._lock:
@@ -622,6 +667,12 @@ class Store:
             "model_writable": False,
             "created_at": created_at,
         }
+
+    def review_owner(self, review_id: str) -> str:
+        row = self._db.execute("SELECT principal_id FROM reviews WHERE review_id = ?", (review_id,)).fetchone()
+        if row is None:
+            raise Refusal(NOT_FOUND, "No review is stored under that id.")
+        return str(row["principal_id"])
 
     def get_review(self, review_id: str, principal_id: str) -> dict[str, Any]:
         row = self._db.execute("SELECT * FROM reviews WHERE review_id = ?", (review_id,)).fetchone()
@@ -809,7 +860,7 @@ class Store:
             return
         fd = os.open(self.anchor_path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW, 0o644)
         try:
-            os.write(fd, prior)
+            _write_all(fd, prior)
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -929,50 +980,102 @@ class Store:
                 continue
             tmp.unlink()
 
-    def hold_for_recovery(self, attempt_key: str) -> dict[str, Any]:
-        """Freeze a claimed run. The next submit must not resume it."""
+    def hold_for_recovery(self, attempt_key: str, *, actor: str) -> dict[str, Any]:
+        """Freeze a claimed run. The audit is written before the status change."""
         with self._lock:
             row = self._db.execute("SELECT status FROM runs WHERE attempt_key = ?", (attempt_key,)).fetchone()
             if row is None:
                 raise Refusal(NOT_FOUND, "No run is stored under that attempt key.")
             if row["status"] != "claimed":
                 raise Refusal(RECOVERY_HOLD, "Only a claimed run can be held for recovery.")
+            self.audit(
+                principal_id=actor,
+                kind="run",
+                tool="operator.recover",
+                code=RECOVERY_HOLD,
+                subject_digest=None,
+                detail={"attempt_key": attempt_key, "phase": "before_hold"},
+            )
             self._db.execute(
                 "UPDATE runs SET status = 'recovery_hold' WHERE attempt_key = ? AND status = 'claimed'",
                 (attempt_key,),
             )
             self._db.commit()
-        self.audit(
-            principal_id="operator.local",
-            kind="run",
-            tool="operator.recover",
-            code=RECOVERY_HOLD,
-            subject_digest=None,
-            detail={"attempt_key": attempt_key},
-        )
-        return {"attempt_key": attempt_key, "status": "recovery_hold"}
+        return {"attempt_key": attempt_key, "status": "recovery_hold", "owner": actor}
+
+    def release_recovery(self, attempt_key: str, *, actor: str) -> dict[str, Any]:
+        """Hand a held run back to an authenticated operator. Does not execute it."""
+        with self._lock:
+            row = self._db.execute("SELECT status FROM runs WHERE attempt_key = ?", (attempt_key,)).fetchone()
+            if row is None:
+                raise Refusal(NOT_FOUND, "No run is stored under that attempt key.")
+            if row["status"] != "recovery_hold":
+                raise Refusal(RECOVERY_HOLD, "Only a held run can be released.")
+            stamp = _claim_stamp()
+            self.audit(
+                principal_id=actor,
+                kind="run",
+                tool="operator.recover",
+                code=None,
+                subject_digest=None,
+                detail={"attempt_key": attempt_key, "phase": "before_release"},
+            )
+            self._db.execute(
+                "UPDATE runs SET status = 'claimed', created_at = ?, detail = ?, principal_id = ? WHERE attempt_key = ? AND status = 'recovery_hold'",
+                (stamp, canonical_bytes(_claim_detail()).decode("ascii"), actor, attempt_key),
+            )
+            self._db.commit()
+        return {"attempt_key": attempt_key, "status": "claimed", "owner": actor}
+
+    def abandon_recovery(self, attempt_key: str, *, actor: str) -> dict[str, Any]:
+        with self._lock:
+            row = self._db.execute("SELECT status FROM runs WHERE attempt_key = ?", (attempt_key,)).fetchone()
+            if row is None:
+                raise Refusal(NOT_FOUND, "No run is stored under that attempt key.")
+            if row["status"] != "recovery_hold":
+                raise Refusal(RECOVERY_HOLD, "Only a held run can be abandoned.")
+            self.audit(
+                principal_id=actor,
+                kind="run",
+                tool="operator.recover",
+                code="abandoned",
+                subject_digest=None,
+                detail={"attempt_key": attempt_key, "phase": "before_abandon"},
+            )
+            self._db.execute(
+                "UPDATE runs SET status = 'failed', result_digest = NULL WHERE attempt_key = ? AND status = 'recovery_hold'",
+                (attempt_key,),
+            )
+            self._db.commit()
+        return {"attempt_key": attempt_key, "status": "failed", "owner": actor}
 
     def write_checkpoint(self, destination: Path) -> str:
         import tarfile
 
         destination = Path(destination)
-        with tarfile.open(destination, "w") as archive:
-            for name in ("blobs", "receipts", "journal"):
-                archive.add(self.root / name, arcname=name)
+        with self._lock:
+            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            with tarfile.open(destination, "w") as archive:
+                for name in ("blobs", "receipts", "journal"):
+                    archive.add(self.root / name, arcname=name)
         return sha256_digest(destination.read_bytes())
 
     @staticmethod
-    def restore_checkpoint(archive: Path, root: Path) -> "Store":
+    def restore_checkpoint(archive: Path, root: Path, *, expected_digest: str) -> "Store":
         import tarfile
 
+        archive = Path(archive)
+        actual = sha256_digest(archive.read_bytes())
+        if actual != expected_digest:
+            raise Refusal(DIGEST_MISMATCH, "Checkpoint digest does not match the archive bytes.")
         root = Path(root)
         root.mkdir(parents=True, exist_ok=True)
         with tarfile.open(archive, "r") as handle:
             members = handle.getmembers()
             for member in members:
-                if member.name.startswith("/") or ".." in Path(member.name).parts:
+                if member.name.startswith("/") or ".." in Path(member.name).parts or member.issym() or member.islnk():
                     raise Refusal(STORE_UNSAFE, "Checkpoint member escapes the store.")
-            handle.extractall(root)
+            handle.extractall(root, filter="data")
         return Store(root)
 
     def audit_events(self) -> list[dict[str, Any]]:

@@ -4,10 +4,10 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 
 ## Counts
 
-- IMPLEMENTED-LOCAL: 8
+- IMPLEMENTED-LOCAL: 13
 - OUT-OF-SCOPE: 4
-- QUALIFIED: 6
-- SPECIFIED: 8
+- QUALIFIED: 3
+- SPECIFIED: 7
 
 ## Families
 
@@ -18,9 +18,10 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 
 ### Geographic and remote sensing
 
-- `geo.crs_reproject` — QUALIFIED. Evidence: tests/test_geo.py Web Mercator vector at 6b10607. Pilot: `src/ciw/spatial_records.py`.
+- `geo.control_reconcile` — IMPLEMENTED-LOCAL. Evidence: geo.control_reconcile@1.0.1 flagged; tests/test_geo.py aggregate chi-square; main @1.0.0 was b4d061cf. Pilot: `src/ciw/fluid_experiment_statistics.py`.
+- `geo.crs_reproject` — IMPLEMENTED-LOCAL. Evidence: tests/test_geo.py Web Mercator vector; CI startup_failure is an owner account block, so this is not a green-CI receipt. Pilot: `src/ciw/spatial_records.py`.
 - `geo.radiometry` — QUALIFIED. Evidence: tests/test_w3_ports.py Planck 9.924033330070701 at 7faa109. Pilot: `src/net_geomatics/radiometry.py`.
-- `geo.rs_worker` — SPECIFIED. Evidence: tests/test_w3_ports.py contract vector; worker checkout 404. Pilot: `src/ciw/rs_operations.py`.
+- `geo.rs_worker` — IMPLEMENTED-LOCAL. Evidence: tests/test_external_pins.py synthetic window mean 6/13; COG byte IO not executed. Pilot: `src/ciw/rs_operations.py`.
 
 ### Logistics and trade
 
@@ -36,7 +37,7 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 ### Engineering and design
 
 - `engineering.clearance_inspection` — IMPLEMENTED-LOCAL. Evidence: tests/test_w4_ports.py inspection.json. Pilot: `src/ciw/metrology_clearance.py`.
-- `engineering.native_design_execution` — SPECIFIED. Evidence: RCI clone 404 recorded in src/odsp/identified_design.py. Pilot: `src/ciw/identified_design.py`.
+- `engineering.native_design_execution` — SPECIFIED. Evidence: Notations-Metrology-Adapter@f863bdd is the calibration adapter and has no design executor. Pilot: `src/ciw/identified_design.py`.
 
 ### Control and automation
 
@@ -46,14 +47,14 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 ### Materials and molecular
 
 - `materials.thermochemical_benchmark` — QUALIFIED. Evidence: tests/test_w5_ports.py materials-thermochemistry.json at 2ae73f1. Pilot: `src/ciw/thermochemical_benchmark.py`.
-- `materials.cantera_import` — QUALIFIED. Evidence: tests/fixtures/runtime-qualification.json cantera 3.2.0. Pilot: `src/ciw/native-interop-runtimes.json`.
-- `materials.julia_import` — QUALIFIED. Evidence: tests/fixtures/runtime-qualification.json julia 1.10.12. Pilot: `src/ciw/native-interop-runtimes.json`.
-- `materials.hoomd` — SPECIFIED. Evidence: tests/fixtures/runtime-qualification.json no matching distribution for hoomd==7.2.0. Pilot: `src/ciw/hoomd_contract.py`.
+- `materials.cantera_import` — IMPLEMENTED-LOCAL. Evidence: tests/test_runtime_qualification.py local import of cantera 3.2.0; no green CI receipt. Pilot: `src/ciw/native-interop-runtimes.json`.
+- `materials.julia_import` — IMPLEMENTED-LOCAL. Evidence: tests/test_runtime_qualification.py local julia version 1.10.12; no green CI receipt. Pilot: `src/ciw/native-interop-runtimes.json`.
+- `materials.hoomd` — SPECIFIED. Evidence: tests/fixtures/runtime-qualification.json Could not find a version that satisfies hoomd==7.2.0. Pilot: `src/ciw/hoomd_contract.py`.
 - `materials.polymer` — OUT-OF-SCOPE. Evidence: owner set Bespoke Polymer aside. Pilot: `none`.
 
 ### Mathematics, inference and optimization
 
-- `math.covariance_propagation` — QUALIFIED. Evidence: tests/test_e2e.py identity model. Pilot: `src/ciw/covariance_artifact checks`.
+- `math.covariance_propagation` — QUALIFIED. Evidence: tests.test_e2e.EndToEndTest.test_inspect_plan_admit_run_retain_compare_review at 3ff6fda: identity trace 0.875, scale_half trace 0.21875, delta -0.65625. Pilot: `src/ciw/covariance_artifact checks`.
 - `math.free_energy_reference` — IMPLEMENTED-LOCAL. Evidence: tests/test_w5_ports.py Joseph mean 0.5. Pilot: `src/ciw/free_energy_math.py`.
 
 ### Software and computation
@@ -64,5 +65,5 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 
 ### Firm operations
 
-- `firm.operator_decision` — IMPLEMENTED-LOCAL. Evidence: tests/test_stages.py operator-only decision. Pilot: `none`.
+- `firm.operator_decision` — IMPLEMENTED-LOCAL. Evidence: tests/test_stages.py operator.decision grant; a model policy cannot decide. Pilot: `none`.
 - `firm.procurement_link` — SPECIFIED. Evidence: docs/PROGRAM_CHARTER.md section 2.10. Pilot: `none`.

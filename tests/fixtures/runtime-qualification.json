@@ -1,19 +1,22 @@
 {
+  "schema": "odsp.runtime-qualification.v1",
+  "generated_by": "python3 tests/test_runtime_qualification.py observe",
   "cantera": {
     "pin": "3.2.0",
+    "command": "python3 -c 'import cantera; print(cantera.__version__)'",
     "observed_version": "3.2.0",
-    "status": "QUALIFIED",
-    "note": "Import of the pilot pin succeeded. This is not the pilot Cantera worker identity."
+    "status": "IMPLEMENTED-LOCAL"
   },
   "julia": {
     "pin": "1.10.12",
+    "command": "/opt/julia-1.10.12/bin/julia --version",
     "observed_version": "julia version 1.10.12",
-    "status": "QUALIFIED",
-    "note": "Official linux x86_64 tarball. Catalyst packages were not instantiated."
+    "status": "IMPLEMENTED-LOCAL"
   },
   "hoomd": {
     "pin": "7.2.0",
     "status": "BLOCKED",
-    "error": "ERROR: No matching distribution found for hoomd==7.2.0 (from versions: none)"
+    "command": "python3 -m pip install --dry-run hoomd==7.2.0",
+    "error": "ERROR: Could not find a version that satisfies the requirement hoomd==7.2.0 (from versions: none)"
   }
 }

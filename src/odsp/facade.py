@@ -12,18 +12,8 @@ import time
 from typing import Any
 
 from odsp.canonical import digest_of, sha256_digest
-from odsp.instruments.band_index import INSTRUMENT_ID as BAND_ID
-from odsp.instruments.cloud_qa import INSTRUMENT_ID as CLOUD_ID
-from odsp.instruments.control_reconcile import INSTRUMENT_ID as RECONCILE_ID
-from odsp.instruments.epoch_change import INSTRUMENT_ID as EPOCH_ID
-from odsp.instruments.scene_control import INSTRUMENT_ID as SCENE_ID
-from odsp.instruments.covariance import (
-    CAPTURE_TYPE,
-    INSTRUMENT_ID as COVARIANCE_ID,
-    RESULT_SCHEMA,
-    validate_capture,
-)
-from odsp.instruments.crs_reproject import INSTRUMENT_ID as REPROJECT_ID
+from odsp.instrument_contracts import accept_result, admit_parameters, build_job
+from odsp.instruments.covariance import CAPTURE_TYPE, validate_capture
 from odsp.isolation import InstrumentCrashed, run_instrument
 from odsp.pins import instrument_source, pin_index, verify_proj_runtime
 from odsp.records import GNSS_TYPE, validate_gnss_rtk, validate_point_cloud, validate_raster
@@ -239,7 +229,7 @@ class Facade:
         if not isinstance(evidence_ids, list) or len(evidence_ids) != pin.evidence_count:
             raise Refusal(BINDING_REJECTED, "The instrument bindings do not match the pin.")
         bound_ids = [self._digest(item) for item in evidence_ids]
-        parameters = self._parameters(instrument_id, arguments.get("parameters"))
+        parameters = admit_parameters(instrument_id, arguments.get("parameters"))
         for index, evidence_id in enumerate(bound_ids):
             expected = pin.capture_types[index] if pin.capture_types else pin.capture_type
             self._bound_capture(evidence_id, expected)
@@ -325,7 +315,7 @@ class Facade:
             for index, item in enumerate(body["evidence_ids"])
         ]
         canary = self._canary_paths()
-        job = self._instrument_job(body, captures)
+        job = build_job(body, captures)
         prefix = None
         if pin.needs_pyproj:
             prefix = str(verify_proj_runtime())
@@ -349,7 +339,7 @@ class Facade:
                 entry=pin.entry,
                 pyproj_prefix=prefix,
             )
-            result = self._accept_result(produced, body=body, captures=captures)
+            result = accept_result(produced, body=body, captures=captures)
             result_digest = digest_of(result)
             self._audit_required(
                 kind="run",
@@ -532,86 +522,23 @@ class Facade:
 
     def resolve_review(self, review_id: str, outcome: str, note: str) -> dict[str, Any]:
         """Operator path. Not reachable from `call`."""
+        actor = self.policy.principal_id
+        if not self.policy.has("operator.review_resolve"):
+            raise Refusal(MISSING_GRANT, "The authenticated principal cannot resolve a review.")
         if not isinstance(note, str) or not _NOTE.fullmatch(note):
             raise Refusal(INVALID_ARGUMENT, "note is not plain text.")
-        receipt = self.store.resolve_review(review_id, outcome=outcome, note=note)
+        owner = self.store.review_owner(review_id)
+        if owner == actor:
+            raise Refusal(MISSING_GRANT, "A principal cannot resolve its own review.")
         self.store.audit(
-            principal_id=self.policy.operator_id,
+            principal_id=actor,
             kind="review",
             tool="operator.review_resolve",
             code=None,
-            subject_digest=receipt["subject_digest"],
-            detail={"review_id": review_id, "status": receipt["status"]},
+            subject_digest=owner,
+            detail={"review_id": review_id, "phase": "before_resolve", "outcome": outcome},
         )
-        return receipt
-
-    def _parameters(self, instrument_id: str, parameters: Any) -> dict[str, Any]:
-        if not isinstance(parameters, dict):
-            raise Refusal(INVALID_ARGUMENT, "parameters are not the pinned selector.")
-        if instrument_id == COVARIANCE_ID:
-            if set(parameters) != {"model"} or parameters["model"] not in pin_index()[instrument_id].models:
-                raise Refusal(INVALID_ARGUMENT, "model is not pinned.")
-            return {"model": parameters["model"]}
-        if instrument_id == REPROJECT_ID:
-            if parameters != {"target_crs": "EPSG:3857"}:
-                raise Refusal(INVALID_ARGUMENT, "target_crs is not the pinned grid-free transform.")
-            return {"target_crs": "EPSG:3857"}
-        if instrument_id == RECONCILE_ID:
-            if parameters != {"confidence": "0.95"}:
-                raise Refusal(INVALID_ARGUMENT, "confidence is not the pinned level.")
-            return {"confidence": "0.95"}
-        if instrument_id == EPOCH_ID:
-            if parameters != {"confidence": "0.95"}:
-                raise Refusal(INVALID_ARGUMENT, "confidence is not the pinned level.")
-            return {"confidence": "0.95"}
-        if instrument_id == BAND_ID:
-            if parameters != {"index": "ndvi"}:
-                raise Refusal(INVALID_ARGUMENT, "index is not the pinned band index.")
-            return {"index": "ndvi"}
-        if instrument_id == CLOUD_ID:
-            if parameters != {"qa": "bounds"}:
-                raise Refusal(INVALID_ARGUMENT, "qa is not the pinned cloud check.")
-            return {"qa": "bounds"}
-        if instrument_id == SCENE_ID:
-            if parameters != {"bind": "retained"}:
-                raise Refusal(INVALID_ARGUMENT, "bind is not the pinned cross-domain check.")
-            return {"bind": "retained"}
-        raise Refusal(MISSING_GRANT, "The bound principal does not hold that instrument.")
-
-    def _instrument_job(self, body: dict[str, Any], captures: list[dict[str, Any]]) -> dict[str, Any]:
-        if body["instrument_id"] == RECONCILE_ID:
-            return {
-                "instrument_id": body["instrument_id"],
-                "parameters": body["parameters"],
-                "survey": captures[0],
-                "control": captures[1],
-                "survey_digest": body["evidence_ids"][0],
-                "control_digest": body["evidence_ids"][1],
-            }
-        if body["instrument_id"] == SCENE_ID:
-            return {
-                "instrument_id": body["instrument_id"],
-                "parameters": body["parameters"],
-                "raster": captures[0],
-                "gnss": captures[1],
-                "raster_digest": body["evidence_ids"][0],
-                "gnss_digest": body["evidence_ids"][1],
-            }
-        if body["instrument_id"] == EPOCH_ID:
-            return {
-                "instrument_id": body["instrument_id"],
-                "parameters": body["parameters"],
-                "before": captures[0],
-                "after": captures[1],
-                "before_digest": body["evidence_ids"][0],
-                "after_digest": body["evidence_ids"][1],
-            }
-        return {
-            "instrument_id": body["instrument_id"],
-            "parameters": body["parameters"],
-            "capture": captures[0],
-            "input_digest": body["evidence_ids"][0],
-        }
+        return self.store.resolve_review(review_id, outcome=outcome, note=note)
 
     def _bound_capture(self, evidence_id: str, capture_type: str | None = None) -> dict[str, Any]:
         expected = capture_type or CAPTURE_TYPE
@@ -633,105 +560,6 @@ class Facade:
         if digest_of(capture) != evidence_id:
             raise Refusal(DIGEST_MISMATCH, "Capture bytes do not match the retained digest.")
         return capture
-
-    def _accept_result(
-        self,
-        produced: dict[str, Any],
-        *,
-        body: dict[str, Any],
-        captures: list[dict[str, Any]],
-    ) -> dict[str, Any]:
-        if not isinstance(produced, dict) or produced.get("instrument_id") != body["instrument_id"]:
-            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        if body["instrument_id"] == COVARIANCE_ID:
-            return self._accept_covariance(produced, body, captures[0])
-        if body["instrument_id"] == REPROJECT_ID:
-            return self._accept_reproject(produced, body, captures[0])
-        if body["instrument_id"] == RECONCILE_ID:
-            return self._accept_reconcile(produced, body, captures)
-        if body["instrument_id"] in {EPOCH_ID, BAND_ID, CLOUD_ID, SCENE_ID}:
-            if produced.get("instrument_id") != body["instrument_id"] or produced.get("needs_review") is not True:
-                raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-            return produced
-        raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-
-    def _accept_covariance(self, produced: dict[str, Any], body: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
-        expected = {"schema", "instrument_id", "model", "input_digest", "stations"}
-        if set(produced) != expected or produced["schema"] != RESULT_SCHEMA:
-            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        if produced["model"] != body["parameters"]["model"] or produced["input_digest"] != body["evidence_ids"][0]:
-            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        stations = produced["stations"]
-        if not isinstance(stations, list) or len(stations) != len(capture["stations"]):
-            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        if [station.get("station_id") for station in stations] != [station["station_id"] for station in capture["stations"]]:
-            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        for station in stations:
-            if not isinstance(station, dict) or set(station) != {"station_id", "mean_m", "covariance_m2"}:
-                raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-            if not isinstance(station["mean_m"], list) or len(station["mean_m"]) != 3:
-                raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        return produced
-
-    def _accept_reproject(self, produced: dict[str, Any], body: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any]:
-        required = {
-            "schema",
-            "instrument_id",
-            "source_crs",
-            "target_crs",
-            "pyproj_version",
-            "proj_version",
-            "proj_network",
-            "input_digest",
-            "points",
-        }
-        if set(produced) != required or produced["schema"] != "odsp.reproject_result.v1":
-            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        if produced["input_digest"] != body["evidence_ids"][0] or produced["proj_network"] != "OFF":
-            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        if produced["target_crs"] != "EPSG:3857" or produced["source_crs"] != "EPSG:4326":
-            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        points = produced["points"]
-        if [point.get("point_id") for point in points] != [point["point_id"] for point in capture["points"]]:
-            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        return produced
-
-    def _accept_reconcile(
-        self,
-        produced: dict[str, Any],
-        body: dict[str, Any],
-        captures: list[dict[str, Any]],
-    ) -> dict[str, Any]:
-        required = {
-            "schema",
-            "instrument_id",
-            "needs_review",
-            "confidence",
-            "critical_value",
-            "critical_value_source",
-            "reconciliation",
-            "crs",
-            "survey_digest",
-            "control_digest",
-            "points",
-            "aggregate_chi_square",
-            "aggregate_degrees_of_freedom",
-            "aggregate_critical",
-        }
-        reconciliation = produced.get("reconciliation")
-        if (
-            set(produced) != required
-            or produced.get("needs_review") is not True
-            or not isinstance(reconciliation, dict)
-            or reconciliation.get("status") != "held"
-            or reconciliation.get("reconciled_points_m") is not None
-        ):
-            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        if produced["survey_digest"] != body["evidence_ids"][0] or produced["control_digest"] != body["evidence_ids"][1]:
-            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        if [point.get("point_id") for point in produced["points"]] != [point["point_id"] for point in captures[0]["points"]]:
-            raise Refusal(WORKER_FAILED, "The pinned instrument did not return a result.")
-        return produced
 
     def _result_payload(self, digest: str) -> dict[str, Any]:
         row = self.store.visible(self.policy.principal_id, digest)

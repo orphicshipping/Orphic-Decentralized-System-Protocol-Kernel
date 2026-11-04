@@ -3,10 +3,10 @@
 """Identified-design execution stays blocked. Semantic binding is identified_semantics."""
 
 from odsp.identified_semantics import SCOPE
-from odsp.scientific_state import RCI_CLONE_ERROR
+from odsp.rci_calibration import MIRROR_LIMIT
 
 __all__ = ["SCOPE", "execute"]
 
 
 def execute(*_args: object, **_kwargs: object) -> None:
-    raise RuntimeError("identified design execution blocked: " + RCI_CLONE_ERROR)
+    raise RuntimeError(MIRROR_LIMIT)
