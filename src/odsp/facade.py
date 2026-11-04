@@ -47,6 +47,7 @@ from odsp.refusals import (
 )
 from odsp.screening import screen_arguments, screen_tool_name
 from odsp.service_admit import admit_arguments
+from odsp.shape import shape_json
 from odsp.store import JournalError, Store
 from odsp.surface import ATTEMPT_KEY_PATTERN, NOTE_PATTERN, PAGE_LIMIT_MAX, TOOLS
 
@@ -68,6 +69,7 @@ class Facade:
             screen_tool_name(tool)
             arguments = screen_arguments(tool, arguments)
             admit_arguments(tool, arguments)
+            shape_json(arguments)
             self._require(TOOLS[tool])
             handler = getattr(self, f"_tool_{tool}")
             result = handler(arguments)
