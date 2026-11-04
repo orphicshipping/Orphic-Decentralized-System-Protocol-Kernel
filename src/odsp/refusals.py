@@ -6,15 +6,22 @@ from __future__ import annotations
 
 
 class Refusal(Exception):
-    def __init__(self, code: str, message: str, *, envelope: dict[str, object] | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        envelope: dict[str, object] | None = None,
+        final: bool = True,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
-        self.final = True
+        self.final = final
         self.envelope = dict(envelope or {})
 
     def as_dict(self) -> dict[str, object]:
-        body: dict[str, object] = {"final": True, "code": self.code, "message": self.message}
+        body: dict[str, object] = {"final": self.final, "code": self.code, "message": self.message}
         for key, value in self.envelope.items():
             if key not in body:
                 body[key] = value
@@ -48,6 +55,7 @@ JOURNAL_UNAVAILABLE = "journal_unavailable"
 INTERNAL_ERROR = "internal_error"
 OUTCOME_UNKNOWN = "outcome_unknown"
 STORE_UNSAFE = "store_unsafe"
+STORE_BUSY = "store_busy"
 PERSON_SUBJECT_FORBIDDEN = "person_subject_forbidden"
 GRID_FORBIDDEN = "grid_forbidden"
 DOMAIN_FORBIDDEN = "domain_forbidden"

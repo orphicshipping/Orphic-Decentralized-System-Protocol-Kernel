@@ -37,7 +37,7 @@ python3 -m odsp.operator release-join --policy OPERATOR_POLICY --evidence-root R
 
 ## Supersede and recall
 
-`release-supersede` requires `operator.release_supersede`. `release-recall` requires `operator.release_recall`. `release-session-clear` requires `operator.release_session_clear`. Supersede notifies holders found through the provenance graph and carries the predecessor's minimum grade forward. Notifications are store records. They are not email and they do not open a network connection. A session pinned to the old digest is refused on its next read and is not upgraded. The retrieval rows and the session pin are written in the same transaction as a fresh read of the pointer. If that pointer has moved, the session is pinned stale, a notice is written, and the read is refused.
+`release-supersede` requires `operator.release_supersede`. `release-recall` requires `operator.release_recall`. `release-session-clear` requires `operator.release_session_clear`. Supersede notifies holders found through the provenance graph and carries the predecessor's minimum grade forward. Notifications are store records. They are not email and they do not open a network connection. A session pinned to the old digest is refused on its next read and is not upgraded. The retrieval rows and the session pin are written in the same transaction as a fresh read of the pointer. If that pointer has moved and the read presented a session id, the session is pinned stale, a notice is written, and the read is refused. A recall notice is labeled `recall`. A read with no session id is served from the release that is active at the commit. A locked store is `store_busy` and may be retried.
 
 ## Join
 
