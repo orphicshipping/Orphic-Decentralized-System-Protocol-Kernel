@@ -1,0 +1,44 @@
+# Copyright (C) 2026 Orphic Systems
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+from __future__ import annotations
+
+from odsp.gaugelink import (
+    ARM_SBC,
+    LIVE_BLOCKED,
+    NATIVE_SP1,
+    PHYSICAL_CLOCKS,
+    PRODUCTION_TRANSPORT,
+    scalar_study,
+)
+from tests.support import OdspTest
+
+
+class CharterGaugeLinkTest(OdspTest):
+    def test_a_flagged_sample_is_withheld_instead_of_being_averaged_away(self) -> None:
+        clean = {"value": 10.0, "quality_flags": [], "identity": "clean"}
+        flagged = {"value": 999.0, "quality_flags": ["vendor-x"], "identity": "flagged"}
+        raw_clean = b'{"identity":"clean","value":10.0}'
+        raw_flagged = b'{"identity":"flagged","quality_flags":["vendor-x"],"value":999.0}'
+        study = scalar_study([clean, flagged], originals=[raw_clean, raw_flagged])
+        self.assertEqual(study["code"], "quality_flags_require_review")
+        self.assertIsNone(study["mean"])
+        self.assertFalse(study["authorizes_execution"])
+        held = study["samples"][1]
+        self.assertEqual(held["code"], "quality_flags_require_review")
+        self.assertEqual(held["value"], 999.0)
+        self.assertEqual(held["quality_flags"], ["vendor-x"])
+        self.assertEqual(held["identity"], "flagged")
+        self.assertEqual(held["original_bytes"], raw_flagged)
+        self.assertFalse(held["included_in_mean"])
+        self.assertIn("named, authorized device", LIVE_BLOCKED)
+        self.assertEqual(study["live"], LIVE_BLOCKED)
+        self.assertTrue(study["physical_clocks"].startswith("BLOCKED"))
+        self.assertEqual(study["physical_clocks"], PHYSICAL_CLOCKS)
+        self.assertEqual(study["arm_sbc"], ARM_SBC)
+        self.assertEqual(study["production_transport"], PRODUCTION_TRANSPORT)
+        self.assertEqual(study["native_sp1"], NATIVE_SP1)
+        clear = scalar_study([clean], originals=[raw_clean])
+        self.assertEqual(clear["mean"], 10.0)
+        self.assertEqual(clear["samples"][0]["quality_note"], "No flags declared")
+        self.assertFalse(clear["authorizes_execution"])
