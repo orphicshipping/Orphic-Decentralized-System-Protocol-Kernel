@@ -36,6 +36,7 @@ from odsp.refusals import (
     PRINCIPAL_MISMATCH,
     RELEASE_STALE,
     RELEASE_UNBOUND,
+    RELEASE_UNSEALED,
     SELF_ADMISSION_FORBIDDEN,
     UNADMITTED_PLAN,
     OUTCOME_UNKNOWN,
@@ -71,11 +72,11 @@ class Facade:
             shape_json(arguments)
             self._require(TOOLS[tool])
             if tool in READ_TOOLS:
-                self._release_gate(arguments)
+                release_pointer = self._release_gate(arguments)
             handler = getattr(self, f"_tool_{tool}")
             result = handler(arguments)
             if tool in READ_TOOLS:
-                result = self._stamp_release(arguments, result)
+                result = self._stamp_release(arguments, result, release_pointer)
         except Refusal as refusal:
             self._audit_quietly(
                 kind="refusal",
@@ -142,7 +143,7 @@ class Facade:
         if row is not None and row["principal_id"] != self.policy.principal_id:
             raise Refusal(RELEASE_UNBOUND, "This session is not bound to the authenticated principal.")
 
-    def _release_gate(self, arguments: dict[str, Any]) -> None:
+    def _release_gate(self, arguments: dict[str, Any]) -> dict[str, Any] | None:
         session = arguments.get("session")
         if session is not None and (not isinstance(session, str) or not re.fullmatch(ATTEMPT_KEY_PATTERN, session)):
             raise Refusal(INVALID_ARGUMENT, "session is not a host token.")
@@ -165,13 +166,25 @@ class Facade:
                     },
                 )
 
-    def _stamp_release(self, arguments: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
-        pointer = self._release_pointer(arguments)
+        return pointer
+
+    def _stamp_release(
+        self,
+        arguments: dict[str, Any],
+        result: dict[str, Any],
+        admitted_pointer: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        # Keep the admitted pointer: recall must not turn a pinned read into
+        # an unstamped success merely by removing the active pointer.
+        pointer = admitted_pointer or self._release_pointer(arguments)
         if pointer is None:
+            self.store.run_immediate(
+                lambda: refuse_if_stale(self.store, arguments.get("session"), self.policy.principal_id)
+            )
             return result
         record = self.store.get_release(pointer["digest"])
         if record is None:
-            return result
+            raise Refusal(RELEASE_UNSEALED, "The admitted release is unavailable.")
         grade = current_grade(self.store, pointer["digest"])
         session = arguments.get("session") or ""
         served = record_served_release(

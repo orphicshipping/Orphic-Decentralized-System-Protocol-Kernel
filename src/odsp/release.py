@@ -382,6 +382,8 @@ def affected_digests(manifest: dict[str, Any], release_digest: str) -> set[str]:
         if identity not in seen:
             records.append({"identity": identity, "kind": "transform", "inputs": raw_inputs})
             seen.add(identity)
+    # Definitions must precede placeholders regardless of lineage order.
+    for raw_inputs in inputs_of.values():
         for upstream in raw_inputs:
             if upstream not in seen:
                 records.append({"identity": upstream, "kind": "observation", "inputs": []})
@@ -635,7 +637,7 @@ def record_served_release(
     grade: str,
     activated_at: str,
     members: list[str],
-) -> None:
+) -> dict[str, Any] | None:
     """Retrievals and the session pin commit with a fresh read of the pointer.
 
     D25: a session pinned to a release that has since been superseded or recalled
@@ -645,6 +647,17 @@ def record_served_release(
     """
 
     def change() -> dict[str, Any]:
+        # Ownership is authoritative only under the same write transaction as
+        # retrieval recording and pinning. The pre-handler check is advisory.
+        session = store.release_session(session_id) if session_id else None
+        if session is not None and session["principal_id"] != principal_id:
+            raise Refusal(RELEASE_UNBOUND, "This session is not bound to the authenticated principal.")
+        if session is not None and session["status"] == "active" and session["digest"] != served_digest:
+            raise Refusal(
+                RELEASE_STALE,
+                "This session is not upgraded to the active release.",
+                envelope={**stale_envelope(session), "successor": served_digest},
+            )
         held = store.stale_session_for_principal(principal_id)
         if held is not None:
             return {
