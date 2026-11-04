@@ -57,9 +57,13 @@ class CoordinatorTest(unittest.TestCase):
             with self.assertRaises(Crash):
                 broken.handoff("grant-1", {"native": {"value": 1}})
             self.assertIsNone(handoff.backend.execute("SELECT grant_id FROM handoffs").fetchone())
-            published = Coordinator(SqliteBackend(str(root / "handoff-ok.sqlite"))).handoff("grant-1", {"native": {"value": 1}})
-            self.assertFalse(published["replayed"])
-            self.assertIn("artifact_digest", published["receipt"])
+            published_service = Coordinator(SqliteBackend(str(root / "handoff-ok.sqlite")))
+            try:
+                published = published_service.handoff("grant-1", {"native": {"value": 1}})
+                self.assertFalse(published["replayed"])
+                self.assertIn("artifact_digest", published["receipt"])
+            finally:
+                published_service.close()
 
             corrupt = _sqlite(root / "corrupt.sqlite")
             corrupt.backend.execute("INSERT INTO jobs (idempotency_key, request_digest, operation, status, fencing_token, executions, body) VALUES ('bad', 'sha256:00', 'x', 'intent', 0, 1, '{')")
