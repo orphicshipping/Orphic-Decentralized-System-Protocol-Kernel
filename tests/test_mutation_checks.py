@@ -1,0 +1,226 @@
+# Copyright (C) 2026 Orphic Systems
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Checks that fail when the corresponding guard is removed."""
+
+from __future__ import annotations
+
+import sqlite3
+import tarfile
+from pathlib import Path
+
+from odsp.canonical import sha256_digest
+from odsp.coordinator.backend import SqliteBackend
+from odsp.coordinator.service import Coordinator
+from odsp.operator import main
+from odsp.refusals import MISSING_GRANT, STORE_UNSAFE, Refusal
+from odsp.store import Store
+from tests.support import CAPTURE, OdspTest
+
+
+class MutationCheckTest(OdspTest):
+    def test_review_resolve_requires_the_grant_and_audits_before_the_write(self) -> None:
+        model = self.world(grants=["review.request"])
+        evidence_id = model.store.retain_observation(CAPTURE, operator_id="operator.local")["digest"]
+        review = model.facade.call("review_request", {"subject_id": evidence_id, "note": "hold"})
+        operator = self.world(
+            "operator.duty",
+            grants=["operator.review_resolve"],
+            store=model.store,
+            root=model.root,
+        )
+        with self.assertRaises(Refusal) as missing:
+            model.facade.resolve_review(review["review_id"], "accepted", "model attempt")
+        self.assertEqual(missing.exception.code, MISSING_GRANT)
+        self.assertEqual(model.store.get_review(review["review_id"], "model.survey")["status"], "pending")
+
+        order: list[str] = []
+        store = model.store
+        original_audit = store.audit
+        original_resolve = store.resolve_review
+
+        def audit(*args, **kwargs):
+            order.append("audit")
+            return original_audit(*args, **kwargs)
+
+        def resolve(*args, **kwargs):
+            order.append("resolve")
+            return original_resolve(*args, **kwargs)
+
+        store.audit = audit  # type: ignore[method-assign]
+        store.resolve_review = resolve  # type: ignore[method-assign]
+        receipt = operator.facade.resolve_review(review["review_id"], "accepted", "operator decision")
+        self.assertEqual(receipt["status"], "accepted")
+        self.assertEqual(order, ["audit", "resolve"])
+        event = [item for item in store.audit_events() if item["detail"].get("phase") == "before_resolve"][-1]
+        self.assertEqual(event["principal_id"], "operator.duty")
+        self.assertNotEqual(event["principal_id"], "operator.local")
+
+    def test_a_principal_cannot_resolve_its_own_review(self) -> None:
+        operator = self.world("operator.duty", grants=["operator.review_resolve"])
+        operator.store.put_review(
+            review_id="rev-self",
+            principal_id="operator.duty",
+            subject_digest="sha256:" + "ab" * 32,
+            note="own review",
+        )
+        with self.assertRaises(Refusal) as caught:
+            operator.facade.resolve_review("rev-self", "accepted", "operator decision")
+        self.assertEqual(caught.exception.code, MISSING_GRANT)
+        self.assertEqual(operator.store.get_review("rev-self", "operator.duty")["status"], "pending")
+
+    def test_cli_retain_requires_the_operator_grant(self) -> None:
+        model = self.world(grants=["capabilities.list"])
+        payload = model.root / "capture.json"
+        payload.write_text(__import__("json").dumps(CAPTURE), encoding="utf-8")
+        refused = main(
+            ["retain", "--policy", str(model.policy_path), "--evidence-root", str(model.store.root), "--payload", str(payload)]
+        )
+        self.assertEqual(refused, 2)
+        self.assertEqual(model.store.list_visible("model.survey", kind="observation", limit=10, offset=0), [])
+        operator = self.world("operator.duty", grants=["operator.retain"], store=model.store, root=model.root)
+        accepted = main(
+            ["retain", "--policy", str(operator.policy_path), "--evidence-root", str(model.store.root), "--payload", str(payload)]
+        )
+        self.assertEqual(accepted, 0)
+        self.assertEqual(len(model.store.list_visible("model.survey", kind="observation", limit=10, offset=0)), 1)
+
+    def test_restore_rejects_escaping_members_and_uses_the_data_filter(self) -> None:
+        world = self.world(grants=["capabilities.list"])
+        world.store.retain_observation(CAPTURE, operator_id="operator.local")
+        archive = world.root / "good.tar"
+        digest = world.store.write_checkpoint(archive)
+        seen: list[object] = []
+        original = tarfile.TarFile.extractall
+
+        def extractall(self, path=".", members=None, *, numeric_owner=False, filter=None):
+            seen.append(filter)
+            return original(self, path, members, numeric_owner=numeric_owner, filter=filter)
+
+        tarfile.TarFile.extractall = extractall  # type: ignore[method-assign]
+        try:
+            restored = Store.restore_checkpoint(archive, world.root / "restored", expected_digest=digest)
+            self.addCleanup(restored.close)
+        finally:
+            tarfile.TarFile.extractall = original  # type: ignore[method-assign]
+        self.assertEqual(seen, ["data"])
+
+        def hostile(name: str, kind: bytes, link: str) -> None:
+            path = world.root / (name.replace("/", "_") + ".tar")
+            info = tarfile.TarInfo(name)
+            info.type = kind
+            info.linkname = link
+            with tarfile.open(path, "w") as handle:
+                handle.addfile(info)
+            with self.assertRaises(Refusal) as caught:
+                Store.restore_checkpoint(path, world.root / "escaped", expected_digest=sha256_digest(path.read_bytes()))
+            self.assertEqual(caught.exception.code, STORE_UNSAFE)
+
+        hostile("/tmp/odsp-absolute", tarfile.REGTYPE, "")
+        hostile("blobs/../../odsp-parent", tarfile.REGTYPE, "")
+        hostile("blobs/linked", tarfile.SYMTYPE, "/etc/hostname")
+        hostile("blobs/hard", tarfile.LNKTYPE, "blobs/other")
+
+    def test_checkpoint_truncates_the_wal_while_the_store_lock_is_held(self) -> None:
+        world = self.world(grants=["capabilities.list"])
+        world.store.retain_observation(CAPTURE, operator_id="operator.local")
+        store = world.store
+        state = {"held": False, "pragma_while_held": False}
+
+        class RecordingLock:
+            def __enter__(self):
+                state["held"] = True
+                return inner.__enter__()
+
+            def __exit__(self, exc_type, exc, tb):
+                state["held"] = False
+                return inner.__exit__(exc_type, exc, tb)
+
+        inner = store._lock
+        store._lock = RecordingLock()  # type: ignore[assignment]
+
+        def trace(sql: str) -> None:
+            if "wal_checkpoint(TRUNCATE)" in sql:
+                state["pragma_while_held"] = state["held"] is True
+
+        store._db.set_trace_callback(trace)
+        store.write_checkpoint(world.root / "checkpoint.tar")
+        store._db.set_trace_callback(None)
+        self.assertTrue(state["pragma_while_held"])
+
+    def test_recovery_release_and_abandon_use_the_authenticated_actor(self) -> None:
+        world = self.world("operator.duty", grants=["operator.recover"])
+        plan = "sha256:" + "ab" * 32
+        world.store.claim_run(attempt_key="held-release", plan_digest=plan, principal_id="model.survey")
+        world.store.hold_for_recovery("held-release")
+        code = main(
+            [
+                "recovery",
+                "release",
+                "--policy",
+                str(world.policy_path),
+                "--evidence-root",
+                str(world.store.root),
+                "--attempt-key",
+                "held-release",
+            ]
+        )
+        self.assertEqual(code, 0)
+        released = world.store.get_run("held-release")
+        self.assertIsNotNone(released)
+        assert released is not None
+        self.assertEqual(released["status"], "claimed")
+        self.assertEqual(released["principal_id"], "operator.duty")
+        release_audit = [item for item in world.store.audit_events() if item["detail"].get("phase") == "before_release"]
+        self.assertEqual(release_audit[-1]["principal_id"], "operator.duty")
+
+        world.store.claim_run(attempt_key="held-abandon", plan_digest=plan, principal_id="model.survey")
+        world.store.hold_for_recovery("held-abandon")
+        # The released run above is claimed again under a new key.
+        code = main(
+            [
+                "recovery",
+                "abandon",
+                "--policy",
+                str(world.policy_path),
+                "--evidence-root",
+                str(world.store.root),
+                "--attempt-key",
+                "held-abandon",
+            ]
+        )
+        self.assertEqual(code, 0)
+        abandoned = world.store.get_run("held-abandon")
+        self.assertIsNotNone(abandoned)
+        assert abandoned is not None
+        self.assertEqual(abandoned["status"], "failed")
+        abandon_audit = [item for item in world.store.audit_events() if item["detail"].get("phase") == "before_abandon"]
+        self.assertEqual(abandon_audit[-1]["principal_id"], "operator.duty")
+        self.assertNotIn("operator.local", [item["principal_id"] for item in abandon_audit])
+
+    def test_submit_refuses_when_the_fencing_token_moves(self) -> None:
+        root = self.world(grants=["capabilities.list"]).root
+        service = Coordinator(SqliteBackend(str(root / "jobs.sqlite")))
+        self.addCleanup(service.close)
+
+        def move(name: str) -> int:
+            service.backend.execute("UPDATE jobs SET fencing_token = 9 WHERE idempotency_key = ?", ("job-fence",))
+            return 1
+
+        service._lease = move  # type: ignore[method-assign]
+        refused = service.submit("measure", {"sample": 1}, "job-fence")
+        self.assertEqual(refused, {"status": "refused", "code": "fencing_token_mismatch", "authorizes_execution": False})
+        self.assertIsNone(service.read_job("job-fence"))
+
+    def test_begin_immediate_blocks_a_second_writer(self) -> None:
+        root = self.world(grants=["capabilities.list"]).root
+        path = str(root / "lock.sqlite")
+        first = SqliteBackend(path)
+        second = SqliteBackend(path)
+        self.addCleanup(first.close)
+        self.addCleanup(second.close)
+        second._db.close()
+        second._db = sqlite3.connect(path, timeout=0)
+        first.begin_immediate()
+        with self.assertRaises(sqlite3.OperationalError):
+            second.begin_immediate()
+        first.rollback()
