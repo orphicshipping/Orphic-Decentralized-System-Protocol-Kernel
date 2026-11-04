@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -291,7 +292,7 @@ class Coordinator:
         if not isinstance(receipt, dict) or receipt.get("schema") != RECEIPT_SCHEMA:
             raise ValueError("checkpoint receipt is not operator-held")
         trusted = receipt.get("digest")
-        if not isinstance(trusted, str) or not trusted.startswith("sha256:") or len(trusted) != 71:
+        if not isinstance(trusted, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", trusted) is None:
             raise ValueError("checkpoint receipt digest is missing")
         if checkpoint_digest(snapshot) != trusted:
             raise ValueError("checkpoint does not match the operator receipt")

@@ -304,6 +304,7 @@ class RestoreIntegrityTest(unittest.TestCase):
                 "missing digest": {key: value for key, value in receipt.items() if key != "digest"},
                 "short digest": {**receipt, "digest": "sha256:abc"},
                 "bare digest": {**receipt, "digest": "ab" * 32},
+                "non-hex digest": {**receipt, "digest": "sha256:" + "zz" * 32},
             }
             expected = {
                 "schema": "checkpoint receipt is not operator-held",
@@ -311,6 +312,7 @@ class RestoreIntegrityTest(unittest.TestCase):
                 "missing digest": "checkpoint receipt digest is missing",
                 "short digest": "checkpoint receipt digest is missing",
                 "bare digest": "checkpoint receipt digest is missing",
+                "non-hex digest": "checkpoint receipt digest is missing",
             }
             for name, bad in cases.items():
                 with self.subTest(name=name):
@@ -319,6 +321,12 @@ class RestoreIntegrityTest(unittest.TestCase):
                     self.assertEqual(str(caught.exception), expected[name])
                     self.assertEqual(_table_rows(prior.backend), before_rows)
                     self.assertEqual(Path(prior.backend.path).read_bytes(), before_bytes)
+            tampered_head = {**receipt, "chain_head": "0" * 64}
+            with self.assertRaises(ValueError) as head_error:
+                prior.restore(snapshot, tampered_head)
+            self.assertEqual(str(head_error.exception), "restored chain head differs")
+            self.assertEqual(_table_rows(prior.backend), before_rows)
+            self.assertEqual(Path(prior.backend.path).read_bytes(), before_bytes)
             prior.close()
 
     def test_memory_and_postgres_write_no_receipt_file(self) -> None:
