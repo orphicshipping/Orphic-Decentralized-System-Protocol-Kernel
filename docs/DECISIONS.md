@@ -196,6 +196,16 @@ Reason: a member digest is part of the release. A session that read that member 
 
 Reversibility: the notice table can later feed a transport. This decision does not open one.
 
+## D26. A cross-scope join is UNRESOLVED without an authorized mapping
+
+Decision: `join_releases` returns `UNRESOLVED` unless an operator with `operator.release_join` has recorded a mapping that carries retained evidence digests. The two release digests are both returned. They are not collapsed into one identity. `authorizes_equipment` stays false. The model surface has no join tool. An ungraded release, one with no grade row, cannot be joined. Sealing writes the sealed grade in the same transaction as the release, so a sealed release is not ungraded. A repeated join, including the left and right swapped, is a Refusal and writes no audit row. The stored key is the digest pair in canonical order, so `(B, A)` cannot insert a second row beside `(A, B)`. Each join's evidence set must contain retained evidence belonging to both releases: at least one retained member of the left release and at least one retained member of the right. A digest that is a member of both manifests satisfies both sides. Evidence split across the two releases is valid. Evidence that belongs to only one release is refused, and a digest that is a member of neither is refused.
+
+Alternatives: merge the scopes when the member digests match; or let the model authorize the mapping.
+
+Reason: shared fixture bytes are not an identity. A join is an operator decision with evidence.
+
+Reversibility: a later view can read the mapping. It still must not collapse the digests.
+
 ## D16. Bubblewrap is an optional argv, not the instrument sandbox
 
 Decision: `ProcessPolicy` can build a `bwrap --unshare-all` argument list. `resolve` still reports `sandbox: pivot_root`. If `bwrap` is absent, bubblewrap mode raises `bubblewrap_missing`.
