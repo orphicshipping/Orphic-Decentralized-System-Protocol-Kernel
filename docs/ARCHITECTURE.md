@@ -73,7 +73,9 @@ Final refusal codes the model must not treat as retryable transport errors:
 | `journal_unavailable` | The audit journal could not be written. The instrument is not started, or a result already computed is not retained. |
 | `attempt_limit` | The plan already has 8 distinct attempt keys. |
 | `internal_error` | An unexpected exception. It is audited as its type name. The model does not receive a traceback. |
+| `store_busy` | SQLite returned `SQLITE_BUSY` or `SQLITE_LOCKED` after the busy timeout. Not final. The caller may retry. No partial write is kept. |
 | `release_unsealed` | Attest or activate names a digest that is not a sealed release for that scope. |
+| `release_already_sealed` | The manifest digest is already sealed. The operator command exits 2 and writes no audit row. |
 | `release_grade` | A grade skips a step, or activation asks for a grade the digest does not hold. |
 | `release_evidence` | A member or a grade cites a digest that is not retained, or independent verification has no verification record from that principal. |
 | `release_verifier` | The sealing principal attests `independently_verified`. |

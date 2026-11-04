@@ -50,6 +50,12 @@ class JournalError(Exception):
     """The SQLite row and the JSONL line were not both durable."""
 
 
+def is_sqlite_busy(exc: BaseException) -> bool:
+    """True only when this exception's SQLite code is BUSY or LOCKED."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -821,6 +827,8 @@ class Store:
                 if offset is not None:
                     self._truncate_jsonl(offset)
                     self._restore_anchor(prior_anchor)
+                if is_sqlite_busy(exc):
+                    raise
                 if started_audit:
                     raise JournalError("audit journal write failed") from exc
                 raise
@@ -845,6 +853,8 @@ class Store:
                 if offset is not None:
                     self._truncate_jsonl(offset)
                     self._restore_anchor(prior_anchor)
+                if is_sqlite_busy(exc):
+                    raise
                 if started_audit:
                     raise JournalError("audit journal write failed") from exc
                 raise
@@ -878,6 +888,8 @@ class Store:
                 if offset is not None:
                     self._truncate_jsonl(offset)
                     self._restore_anchor(prior_anchor)
+                if is_sqlite_busy(exc):
+                    raise
                 raise JournalError("audit journal write failed") from exc
 
     def _record_audit(

@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from odsp.panel import stage_rows, views
 from odsp.instruments.covariance import CaptureRejected
 from odsp.policy import PolicyError, load_policy
 from odsp.refusals import MISSING_GRANT, Refusal
-from odsp.store import JournalError, Store
+from odsp.store import JournalError, Store, is_sqlite_busy
 from odsp.transport_stub import stream_transport_status
 
 
@@ -341,6 +342,11 @@ def main(argv: list[str] | None = None) -> int:
             for event in store.audit_events():
                 sys.stdout.write(json.dumps(event, sort_keys=True) + "\n")
             return 0
+    except sqlite3.OperationalError as exc:
+        if is_sqlite_busy(exc):
+            sys.stderr.write("odsp-operator: store_busy: The store is busy. Retry the request.\n")
+            return 2
+        raise
     except (PolicyError, CaptureRejected, Refusal, JournalError, json.JSONDecodeError, OSError) as exc:
         sys.stderr.write(f"odsp-operator: {exc}\n")
         return 2

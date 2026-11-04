@@ -8,7 +8,6 @@ import json
 import os
 import re
 import secrets
-import sqlite3
 import time
 from typing import Any
 
@@ -47,7 +46,7 @@ from odsp.screening import screen_arguments, screen_tool_name
 from odsp.capability_map import load_families
 from odsp.service_admit import admit_arguments
 from odsp.shape import shape_json
-from odsp.store import JournalError, Store
+from odsp.store import JournalError, Store, is_sqlite_busy
 from odsp.release import current_grade, record_served_release, refuse_if_stale
 from odsp.surface import ATTEMPT_KEY_PATTERN, NOTE_PATTERN, PAGE_LIMIT_MAX, READ_TOOLS, TOOLS
 
@@ -87,9 +86,7 @@ class Facade:
             )
             raise
         except Exception as exc:
-            if isinstance(exc, sqlite3.OperationalError) and (
-                "locked" in str(exc).lower() or "busy" in str(exc).lower()
-            ):
+            if is_sqlite_busy(exc):
                 self._audit_quietly(
                     kind="refusal",
                     tool=tool,
