@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from odsp.policy import load_policy
-from odsp.refusals import DECISION_FORBIDDEN, MISSING_GRANT, STAGE_FORBIDDEN
+from odsp.refusals import DECISION_FORBIDDEN, STAGE_FORBIDDEN
 from tests.support import OdspTest
 
 _OPERATOR = frozenset({"operator.decision", "stage.evidence", "stage.result", "stage.verification"})
@@ -18,8 +18,9 @@ class StageChainTest(OdspTest):
         store = world.store
         disguised = {"schema": "odsp.computation_result.v1", "record_type": "evidence", "value": 1}
         with self.assertRaises(Exception) as caught:
-            store.retain_stage("evidence", "entity-1", disguised, actor="model.survey", grants=world.facade.policy.grants)
-        self.assertEqual(getattr(caught.exception, "code", None), MISSING_GRANT)
+            store.retain_stage("evidence", "entity-1", disguised, actor="operator.local", grants=_OPERATOR)
+        self.assertEqual(getattr(caught.exception, "code", None), STAGE_FORBIDDEN)
+        self.assertEqual(caught.exception.message, "A computation result cannot be retained as evidence or admitted state.")
         for stage in ("evidence", "admitted_state"):
             with self.assertRaises(Exception) as caught:
                 store.retain_stage(stage, "entity-1", _COMPUTATION, actor="operator.local", grants=_OPERATOR)
