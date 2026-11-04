@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import io
 import json
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 
 from odsp.canonical import digest_of
 from odsp.capability_map import load_families
@@ -197,10 +197,13 @@ class ReleaseManifestTest(OdspTest):
             ["operator.release_seal"],
             instruments=["logistics.operational_records@1.0.0"],
         )
-        code = main(
-            ["release-seal", "--policy", str(allowed), "--evidence-root", str(world.store.root), "--body", str(path)]
-        )
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(
+                ["release-seal", "--policy", str(allowed), "--evidence-root", str(world.store.root), "--body", str(path)]
+            )
         self.assertEqual(code, 0)
+        self.assertIn("caravan.fixture", out.getvalue())
         with self.assertRaises(PolicyError):
             load_policy(
                 write_policy(

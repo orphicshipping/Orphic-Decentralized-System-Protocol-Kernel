@@ -10,6 +10,7 @@ Attestation grades bind to that digest. Serving reads the activation pointer.
 from __future__ import annotations
 
 import json
+import sqlite3
 from typing import Any
 
 from odsp.canonical import digest_of
@@ -263,12 +264,20 @@ def activate(store: Store, *, scope: str, digest: str, minimum_grade: str, actor
         raise Refusal(RELEASE_ACTIVE, "A recalled or superseded release cannot be activated.")
 
     def change() -> dict[str, Any]:
+        again = store.active_release(scope)
+        if again is not None and again["digest"] != digest:
+            raise Refusal(RELEASE_ACTIVE, "An active release is replaced only by supersede.")
+        if store.release_closed(digest) in {"recalled", "superseded"}:
+            raise Refusal(RELEASE_ACTIVE, "A recalled or superseded release cannot be activated.")
+        held_now = current_grade(store, digest)
+        if held_now is None or grade_rank(held_now) < grade_rank(minimum_grade):
+            raise Refusal(RELEASE_GRADE, "Activation requires the release to meet the minimum grade.")
         activated_at = store.activate_release(scope=scope, digest=digest, minimum_grade=minimum_grade, commit=False)
         return {
             "scope": scope,
             "digest": digest,
             "release_id": record["manifest"]["release_id"],
-            "grade": held,
+            "grade": held_now,
             "activated_at": activated_at,
             "minimum_grade": minimum_grade,
         }
@@ -446,14 +455,8 @@ def recall(store: Store, *, scope: str, actor: str) -> dict[str, Any]:
     )
 
 
-def authorize_join(
-    store: Store,
-    *,
-    left_digest: str,
-    right_digest: str,
-    evidence: list[str],
-    actor: str,
-) -> dict[str, Any]:
+def _require_join(store: Store, left_digest: str, right_digest: str, evidence: list[str]) -> None:
+    """Preconditions for a join. Called again inside the write transaction."""
     if left_digest == right_digest:
         raise Refusal(INVALID_ARGUMENT, "A join does not collapse two identities into one.")
     if store.find_join(left_digest, right_digest) is not None:
@@ -475,17 +478,33 @@ def authorize_join(
             raise Refusal(RELEASE_EVIDENCE, "Join evidence is not retained.")
         if digest not in left_members and digest not in right_members:
             raise Refusal(RELEASE_EVIDENCE, "Join evidence must belong to the two releases.")
+    # One shared member covers both. Split evidence covers both. One side does not.
     if not (set(evidence) & left_members) or not (set(evidence) & right_members):
         raise Refusal(RELEASE_EVIDENCE, "Join evidence must belong to both releases.")
 
+
+def authorize_join(
+    store: Store,
+    *,
+    left_digest: str,
+    right_digest: str,
+    evidence: list[str],
+    actor: str,
+) -> dict[str, Any]:
+    _require_join(store, left_digest, right_digest, evidence)
+
     def change() -> dict[str, Any]:
-        store.put_join(
-            left_digest=left_digest,
-            right_digest=right_digest,
-            evidence=list(evidence),
-            actor=actor,
-            commit=False,
-        )
+        _require_join(store, left_digest, right_digest, evidence)
+        try:
+            store.put_join(
+                left_digest=left_digest,
+                right_digest=right_digest,
+                evidence=list(evidence),
+                actor=actor,
+                commit=False,
+            )
+        except sqlite3.IntegrityError as exc:
+            raise Refusal(INVALID_ARGUMENT, "That join is already authorized.") from exc
         return {
             "status": "authorized",
             "left": left_digest,

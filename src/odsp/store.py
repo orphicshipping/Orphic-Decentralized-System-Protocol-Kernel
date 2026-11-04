@@ -793,7 +793,11 @@ class Store:
         subject_digest: str | None,
         detail_of: Any,
     ) -> Any:
-        """Run a state change and its audit event in one transaction."""
+        """Run a state change and its audit event in one transaction.
+
+        The state change is not committed if the journal write fails, and the
+        audit row is not committed if the state change fails.
+        """
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             offset: int | None = None
@@ -1497,13 +1501,16 @@ class Store:
                 raise
 
     def put_join(self, *, left_digest: str, right_digest: str, evidence: list[str], actor: str, commit: bool = True) -> None:
+        # The primary key is the pair, independent of which side was named first.
+        stored_left, stored_right = sorted((left_digest, right_digest))
+
         def write() -> None:
             self._db.execute(
                 """
                 INSERT INTO release_joins (left_digest, right_digest, evidence, actor, created_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                (left_digest, right_digest, canonical_bytes(evidence).decode("ascii"), actor, _now()),
+                (stored_left, stored_right, canonical_bytes(evidence).decode("ascii"), actor, _now()),
             )
 
         if not commit:
