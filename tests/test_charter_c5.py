@@ -9,6 +9,7 @@ from odsp.gaugelink import (
     NATIVE_SP1,
     PHYSICAL_CLOCKS,
     PRODUCTION_TRANSPORT,
+    project_sample,
     scalar_study,
 )
 from tests.support import OdspTest
@@ -42,3 +43,24 @@ class CharterGaugeLinkTest(OdspTest):
         self.assertEqual(clear["mean"], 10.0)
         self.assertEqual(clear["samples"][0]["quality_note"], "No flags declared")
         self.assertFalse(clear["authorizes_execution"])
+
+    def test_a_study_refuses_a_sample_without_its_own_bytes(self) -> None:
+        samples = [
+            {"value": 10.0, "quality_flags": [], "identity": "a"},
+            {"value": 20.0, "quality_flags": [], "identity": "b"},
+        ]
+        study = scalar_study(samples, originals=[b"a"])
+        self.assertEqual(study["status"], "refused")
+        self.assertEqual(study["code"], "invalid_argument")
+        self.assertEqual(study["samples"], [])
+        self.assertNotIn("mean", study)
+
+    def test_a_sample_needs_a_flag_list_and_original_bytes(self) -> None:
+        flags = project_sample({"value": 1.0, "quality_flags": "vendor-x", "identity": "x"}, original=b"raw")
+        self.assertEqual(flags["status"], "refused")
+        self.assertEqual(flags["code"], "invalid_argument")
+        self.assertEqual(flags["samples"], [])
+        raw = project_sample({"value": 1.0, "quality_flags": [], "identity": "x"}, original="raw")  # type: ignore[arg-type]
+        self.assertEqual(raw["status"], "refused")
+        self.assertEqual(raw["code"], "invalid_argument")
+        self.assertEqual(raw["samples"], [])
