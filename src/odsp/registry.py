@@ -101,10 +101,11 @@ def default_registry() -> OperationRegistry:
             raise ValueError("declarative dispatch needs the instrument job")
         result = dict(handlers[name](job))
         result["executed_by"] = name
+        result["execution"] = "in_process"
         return result
 
     def _identity(name: str) -> dict[str, Any]:
-        return {"provider": "odsp", "operation_id": name, "sandbox": "pivot_root"}
+        return {"provider": "odsp", "operation_id": name, "execution": "in_process"}
 
     for pin in pin_index().values():
         operation_id = pin.instrument_id
