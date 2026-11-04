@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 from odsp.coordinator.backend import CorruptRecord, PostgresBackend, SqliteBackend
-from odsp.coordinator.service import Crash, Coordinator, _canonical
+from odsp.coordinator.service import Crash, Coordinator, _canonical, _request_digest
 from odsp.coordinator.transport import MemoryTransport
 
 ARGUMENTS = {"sample": 1}
@@ -102,9 +102,20 @@ class CoordinatorTest(unittest.TestCase):
             resumed.close()
 
             stale = _sqlite(root / "stale.sqlite")
+            stale_digest = _request_digest("measure", ARGUMENTS)
+            stale_body = _canonical(
+                {
+                    "schema": "odsp.coordinator-intent.v1",
+                    "operation": "measure",
+                    "request_digest": stale_digest,
+                    "status": "intent",
+                    "executions": 1,
+                    "authorizes_execution": False,
+                }
+            ).decode("ascii")
             stale.backend.execute(
                 "INSERT INTO jobs (idempotency_key, request_digest, operation, status, fencing_token, executions, body) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                ("job-stale", "sha256:" + "ab" * 32, "measure", "intent", 4, 1, '{"schema":"odsp.coordinator-intent.v1","status":"intent"}'),
+                ("job-stale", stale_digest, "measure", "intent", 4, 1, stale_body),
             )
             stale.backend.commit()
             refused = stale.resume("job-stale", "measure", ARGUMENTS)
@@ -240,3 +251,50 @@ class CoordinatorTest(unittest.TestCase):
         finally:
             server.terminate()
             server.wait(timeout=2)
+
+
+class ResumeBindingTest(unittest.TestCase):
+    def _counts(self, service: Coordinator) -> tuple[int, int, int]:
+        jobs = int(service.backend.execute("SELECT COUNT(*) FROM jobs").fetchone()[0])
+        outbox = int(service.backend.execute("SELECT COUNT(*) FROM outbox").fetchone()[0])
+        chain = int(service.backend.execute("SELECT COUNT(*) FROM chain").fetchone()[0])
+        return jobs, outbox, chain
+
+    def test_resume_matches_the_stored_request_and_refuses_a_different_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service = _sqlite(root / "job.sqlite")
+            finished = service.submit("measure", {"b": 1, "a": 2}, "job-1")
+            before = self._counts(service)
+            reordered = service.resume("job-1", "measure", {"a": 2, "b": 1})
+            self.assertTrue(reordered["replayed"])
+            self.assertEqual(reordered["request_digest"], finished["request_digest"])
+            self.assertFalse(reordered["authorizes_execution"])
+            self.assertEqual(int(service.backend.execute("SELECT executions FROM jobs").fetchone()[0]), 1)
+            for operation, arguments in (("other", {"a": 2, "b": 1}), ("measure", {"a": 3, "b": 1})):
+                refused = service.resume("job-1", operation, arguments)
+                self.assertEqual(
+                    refused,
+                    {"status": "refused", "code": "idempotency_key_conflict", "authorizes_execution": False},
+                )
+                self.assertEqual(self._counts(service), before)
+            self.assertEqual(service.read_job("job-1")["status"], "running")
+            self.assertIn("receipt", service.read_job("job-1"))
+            service.close()
+
+            crashed = Coordinator(SqliteBackend(str(root / "lost.sqlite")), crash_at="after_intent")
+            with self.assertRaises(Crash):
+                crashed.submit("measure", ARGUMENTS, "job-lost")
+            crashed.close()
+            lost = _sqlite(root / "lost.sqlite")
+            failed = lost.recover_lost("job-lost")
+            self.assertEqual(failed["status"], "failed")
+            self.assertFalse(failed["authorizes_execution"])
+            with self.assertRaises(ValueError) as caught:
+                lost.resume("job-lost", "measure", ARGUMENTS)
+            self.assertEqual(str(caught.exception), "job is not resumable")
+            stored = lost.read_job("job-lost")
+            assert stored is not None
+            self.assertEqual(stored["status"], "failed")
+            self.assertNotIn("receipt", stored)
+            lost.close()

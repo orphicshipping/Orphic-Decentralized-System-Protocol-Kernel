@@ -166,6 +166,16 @@ Alternatives: leave the old id on the new bytes.
 
 Reason: a source change without a version bump hides the pin change.
 
+## D19. Resume uses the same request digest as submit
+
+Decision: `Coordinator.resume` hashes operation and arguments with the same canonical digest `submit` stores on the job. A mismatch returns the refusal envelope `idempotency_key_conflict` and writes nothing. Argument key order does not change the digest. A job already marked `failed` stays failed and does not gain a second receipt.
+
+Alternatives: resume whatever request reuses the idempotency key; or treat key order as significant.
+
+Reason: a reused key must not silently continue a different request, and a stale or lost worker must not become a second authoritative outcome.
+
+Reversibility: the refusal code can later be shared with the submit conflict path without changing the digest.
+
 ## D16. Bubblewrap is an optional argv, not the instrument sandbox
 
 Decision: `ProcessPolicy` can build a `bwrap --unshare-all` argument list. `resolve` still reports `sandbox: pivot_root`. If `bwrap` is absent, bubblewrap mode raises `bubblewrap_missing`.
