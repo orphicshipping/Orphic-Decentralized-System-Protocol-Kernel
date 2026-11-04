@@ -1,0 +1,19 @@
+{
+  "cantera": {
+    "pin": "3.2.0",
+    "observed_version": "3.2.0",
+    "status": "QUALIFIED",
+    "note": "Import of the pilot pin succeeded. This is not the pilot Cantera worker identity."
+  },
+  "julia": {
+    "pin": "1.10.12",
+    "observed_version": "julia version 1.10.12",
+    "status": "QUALIFIED",
+    "note": "Official linux x86_64 tarball. Catalyst packages were not instantiated."
+  },
+  "hoomd": {
+    "pin": "7.2.0",
+    "status": "BLOCKED",
+    "error": "ERROR: No matching distribution found for hoomd==7.2.0 (from versions: none)"
+  }
+}
