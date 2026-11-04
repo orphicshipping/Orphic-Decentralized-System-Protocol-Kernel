@@ -13,7 +13,7 @@ from typing import Any
 
 from odsp.canonical import canonical_bytes, sha256_digest
 
-_ROLES = ("measured_property", "design_tolerance", "supplier_lot", "facility_capability", "route_exposure")
+_ROLES = ("design_tolerance", "supplier_lot", "facility_capability", "route_exposure")
 
 
 def _identify(role: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -23,10 +23,30 @@ def _identify(role: str, body: dict[str, Any]) -> dict[str, Any]:
     return {"role": role, "identity": identity, "unit": body["unit"], "clock": body["clock"], "uncertainty": body["uncertainty"], "body": body}
 
 
+def _identify_conditions(body: dict[str, Any]) -> dict[str, Any]:
+    """Test conditions are their own record. They do not inherit the measurement clock."""
+    if not isinstance(body, dict) or "temperature_k" not in body or "method" not in body:
+        raise ValueError("test conditions need a temperature and a method")
+    identity = sha256_digest(canonical_bytes({"role": "test_conditions", "body": body}))
+    return {
+        "role": "test_conditions",
+        "identity": identity,
+        "unit": "K",
+        "clock": None,
+        "uncertainty": None,
+        "body": body,
+    }
+
+
 def held_projection(case: dict[str, Any]) -> dict[str, Any]:
     if case.get("label") != "example data":
         raise ValueError("This reference workflow accepts labelled example data")
-    records = [_identify(role, case[role]) for role in _ROLES]
+    measured_body = dict(case["measured_property"])
+    conditions = measured_body.pop("test_conditions", None)
+    if not isinstance(conditions, dict):
+        raise ValueError("test conditions are a separate record")
+    records = [_identify("measured_property", measured_body), _identify_conditions(conditions)]
+    records.extend(_identify(role, case[role]) for role in _ROLES)
     measured = case["measured_property"]
     tolerance = case["design_tolerance"]
     conflicts = []
