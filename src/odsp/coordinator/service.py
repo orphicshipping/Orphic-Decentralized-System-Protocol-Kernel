@@ -260,15 +260,19 @@ class Coordinator:
         if existing is None:
             return self.submit(operation, arguments, idempotency_key)
         if existing.get("status") == "running" and "receipt" in existing:
-            cursor = self.backend.execute("SELECT COUNT(*) FROM outbox WHERE body LIKE ?", (f"%{idempotency_key}%",))
+            body = _canonical({"key": idempotency_key, "digest": existing["request_digest"]}).decode("ascii")
+            self.backend.begin_immediate()
+            cursor = self.backend.execute(
+                "SELECT COUNT(*) FROM outbox WHERE subject = ? AND body = ?",
+                ("coordinator.job", body),
+            )
             if int(cursor.fetchone()[0]) == 0:
-                self.backend.begin_immediate()
                 self.backend.execute(
                     "INSERT INTO outbox (seq, subject, body) VALUES (?, ?, ?)",
-                    (self._next_seq("outbox"), "coordinator.job", _canonical({"key": idempotency_key, "digest": existing["request_digest"]}).decode("ascii")),
+                    (self._next_seq("outbox"), "coordinator.job", body),
                 )
                 self._append({"step": "outbox", "key": idempotency_key})
-                self.backend.commit()
+            self.backend.commit()
             replay = dict(existing)
             replay["replayed"] = True
             replay["authorizes_execution"] = False

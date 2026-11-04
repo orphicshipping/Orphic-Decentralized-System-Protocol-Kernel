@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from odsp.coordinator.backend import CorruptRecord, PostgresBackend, SqliteBackend
-from odsp.coordinator.service import Crash, Coordinator
+from odsp.coordinator.service import Crash, Coordinator, _canonical
 from odsp.coordinator.transport import MemoryTransport
 
 ARGUMENTS = {"sample": 1}
@@ -121,6 +121,24 @@ class CoordinatorTest(unittest.TestCase):
             self.assertEqual(envelope["code"], "idempotency_conflict")
             self.assertFalse(envelope["authorizes_execution"])
             duplicate.close()
+
+            prefixed = _sqlite(root / "prefix.sqlite")
+            finished_short = prefixed.submit("measure", ARGUMENTS, "job")
+            exact_body = _canonical({"key": "job", "digest": finished_short["request_digest"]}).decode("ascii")
+            prefixed.backend.execute("DELETE FROM outbox WHERE body = ?", (exact_body,))
+            prefixed.backend.execute(
+                "INSERT INTO outbox (seq, subject, body) VALUES (99, 'coordinator.job', ?)",
+                (_canonical({"key": "job-extra", "digest": finished_short["request_digest"]}).decode("ascii"),),
+            )
+            prefixed.backend.commit()
+            self.assertEqual(int(prefixed.backend.execute("SELECT COUNT(*) FROM outbox WHERE body = ?", (exact_body,)).fetchone()[0]), 0)
+            prefixed.resume("job", "measure", ARGUMENTS)
+            exact = prefixed.backend.execute(
+                "SELECT COUNT(*) FROM outbox WHERE subject = 'coordinator.job' AND body = ?",
+                (exact_body,),
+            ).fetchone()[0]
+            self.assertEqual(int(exact), 1)
+            prefixed.close()
 
     def test_memory_transport_and_postgres_when_configured(self) -> None:
         transport = MemoryTransport()
