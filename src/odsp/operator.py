@@ -39,6 +39,15 @@ def main(argv: list[str] | None = None) -> int:
     resolve.add_argument("--outcome", required=True, choices=("accepted", "rejected"))
     resolve.add_argument("--note", default="")
 
+    review = sub.add_parser("review")
+    review_sub = review.add_subparsers(dest="review_command", required=True)
+    review_resolve = review_sub.add_parser("resolve")
+    review_resolve.add_argument("--policy", required=True)
+    review_resolve.add_argument("--evidence-root", required=True)
+    review_resolve.add_argument("--review-id", required=True)
+    review_resolve.add_argument("--outcome", required=True, choices=("accepted", "rejected"))
+    review_resolve.add_argument("--note", default="")
+
     audit = sub.add_parser("audit")
     audit.add_argument("--policy", required=True)
     audit.add_argument("--evidence-root", required=True)
@@ -91,7 +100,9 @@ def main(argv: list[str] | None = None) -> int:
             json.dump({"evidence_id": receipt["digest"], "kind": "observation"}, sys.stdout)
             sys.stdout.write("\n")
             return 0
-        if args.command == "review-resolve":
+        if args.command in {"review-resolve", "review"}:
+            if args.command == "review" and args.review_command != "resolve":
+                raise Refusal("invalid_argument", "review resolve is the operator path")
             facade = Facade(policy, store)
             receipt = facade.resolve_review(args.review_id, args.outcome, args.note)
             json.dump({"review_id": receipt["review_id"], "status": receipt["status"]}, sys.stdout)
