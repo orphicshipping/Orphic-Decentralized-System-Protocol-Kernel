@@ -67,7 +67,7 @@ class OperatorDurabilityTest(OdspTest):
         self.assertIn(review["review_id"], html)
         self.assertNotIn("<form", html)
         self.assertTrue(Path(output).is_file())
-        code = main(
+        refused = main(
             [
                 "review",
                 "resolve",
@@ -83,8 +83,12 @@ class OperatorDurabilityTest(OdspTest):
                 "operator decision",
             ]
         )
-        self.assertEqual(code, 0)
-        row = world.store._db.execute("SELECT status FROM reviews WHERE review_id = ?", (review["review_id"],)).fetchone()
-        self.assertEqual(row["status"], "accepted")
+        self.assertEqual(refused, 2)
+        self.assertEqual(world.store.review_owner(review["review_id"]), "model.survey")
+        self.assertEqual(world.store.get_review(review["review_id"], "model.survey")["status"], "pending")
+        retained = main(
+            ["retain", "--policy", str(world.policy_path), "--evidence-root", str(world.store.root), "--payload", str(world.policy_path)]
+        )
+        self.assertEqual(retained, 2)
         html = output.read_text(encoding="utf-8")
         self.assertNotIn("<form", html)

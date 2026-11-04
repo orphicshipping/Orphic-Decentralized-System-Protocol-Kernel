@@ -28,6 +28,7 @@ from odsp.refusals import (
     ATTEMPT_LIMIT,
     DIGEST_MISMATCH,
     INVALID_ARGUMENT,
+    MISSING_GRANT,
     NOT_FOUND,
     RECOVERY_HOLD,
     Refusal,
@@ -241,7 +242,7 @@ class Store:
         body: dict[str, Any],
         *,
         actor: str,
-        operator_id: str,
+        grants: frozenset[str] | set[str],
         cited_results: list[str] | None = None,
         cited_verifications: list[str] | None = None,
     ) -> dict[str, Any]:
@@ -250,10 +251,12 @@ class Store:
             entity_id,
             body,
             actor=actor,
-            operator_id=operator_id,
+            grants=grants,
             cited_results=cited_results,
             cited_verifications=cited_verifications,
         )
+        if prepared["grant"] not in grants:
+            raise Refusal(MISSING_GRANT, "The authenticated principal does not hold that stage grant.")
         if stage == "decision":
             for digest in [*prepared["cited_results"], *prepared["cited_verifications"]]:
                 row = self._db.execute("SELECT stage FROM stages WHERE identity = ?", (digest,)).fetchone()
@@ -262,6 +265,14 @@ class Store:
                     raise Refusal(INVALID_ARGUMENT, "A decision citation is not a retained result or verification.")
         identity = prepared["identity"]
         raw = prepared.pop("bytes")
+        self.audit(
+            principal_id=actor,
+            kind="stage",
+            tool=prepared["grant"],
+            code=None,
+            subject_digest=identity,
+            detail={"stage": stage, "entity_id": entity_id, "phase": "before_retain"},
+        )
         self._publish_blob(self.hex_digest(identity), raw)
         created_at = _now()
         with self._lock:
@@ -272,14 +283,6 @@ class Store:
                     (identity, stage, entity_id, prepared["grant"], actor, created_at),
                 )
                 self._db.commit()
-        self.audit(
-            principal_id=actor,
-            kind="stage",
-            tool=prepared["grant"],
-            code=None,
-            subject_digest=identity,
-            detail={"stage": stage, "entity_id": entity_id},
-        )
         return {"identity": identity, "stage": stage, "grant": prepared["grant"], "entity_id": entity_id}
 
     def retain_observation(self, payload: Any, *, operator_id: str) -> dict[str, Any]:
@@ -622,6 +625,12 @@ class Store:
             "model_writable": False,
             "created_at": created_at,
         }
+
+    def review_owner(self, review_id: str) -> str:
+        row = self._db.execute("SELECT principal_id FROM reviews WHERE review_id = ?", (review_id,)).fetchone()
+        if row is None:
+            raise Refusal(NOT_FOUND, "No review is stored under that id.")
+        return str(row["principal_id"])
 
     def get_review(self, review_id: str, principal_id: str) -> dict[str, Any]:
         row = self._db.execute("SELECT * FROM reviews WHERE review_id = ?", (review_id,)).fetchone()

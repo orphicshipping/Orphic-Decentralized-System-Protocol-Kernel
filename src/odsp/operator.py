@@ -13,7 +13,7 @@ from odsp.facade import Facade
 from odsp.panel import stage_rows, views
 from odsp.instruments.covariance import CaptureRejected
 from odsp.policy import PolicyError, load_policy
-from odsp.refusals import Refusal
+from odsp.refusals import MISSING_GRANT, Refusal
 from odsp.store import Store
 from odsp.transport_stub import stream_transport_status
 
@@ -93,16 +93,22 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write("\n")
             return 0
         if args.command == "retain":
+            if not policy.has("operator.retain"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot retain evidence.")
             payload = json.loads(Path(args.payload).read_text(encoding="utf-8"))
-            receipt = store.retain_observation(payload, operator_id=policy.operator_id)
+            from odsp.canonical import canonical_bytes, sha256_digest
+            from odsp.records import validate_observation
+
+            digest = sha256_digest(canonical_bytes(validate_observation(payload)))
             store.audit(
-                principal_id=policy.operator_id,
+                principal_id=policy.principal_id,
                 kind="retain",
                 tool="operator.retain",
                 code=None,
-                subject_digest=receipt["digest"],
-                detail={"kind": "observation"},
+                subject_digest=digest,
+                detail={"kind": "observation", "phase": "before_retain"},
             )
+            receipt = store.retain_observation(payload, operator_id=policy.principal_id)
             json.dump({"evidence_id": receipt["digest"], "kind": "observation"}, sys.stdout)
             sys.stdout.write("\n")
             return 0

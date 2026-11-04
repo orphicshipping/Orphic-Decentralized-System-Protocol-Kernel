@@ -44,7 +44,7 @@ def prepare_stage(
     body: dict[str, Any],
     *,
     actor: str,
-    operator_id: str,
+    grants: frozenset[str] | set[str],
     cited_results: list[str] | None = None,
     cited_verifications: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -52,13 +52,13 @@ def prepare_stage(
         raise Refusal(INVALID_ARGUMENT, "Unknown stage.")
     if not isinstance(entity_id, str) or not entity_id.strip() or len(entity_id) > 128:
         raise Refusal(INVALID_ARGUMENT, "entity_id is required.")
-    if not isinstance(body, dict) or body.get("schema") is None:
-        raise Refusal(INVALID_ARGUMENT, "A stage body needs a schema.")
-    if stage in _FORBIDDEN_AS and body.get("schema") == COMPUTATION_SCHEMA:
+    if not isinstance(body, dict) or body.get("record_type") != stage:
+        raise Refusal(STAGE_FORBIDDEN, "Stage record_type does not match the stage being retained.")
+    if body.get("record_type") in {"computation", "result"} and stage in _FORBIDDEN_AS:
         raise Refusal(STAGE_FORBIDDEN, "A computation result cannot be retained as evidence or admitted state.")
     if stage == "decision":
-        if actor != operator_id:
-            raise Refusal(DECISION_FORBIDDEN, "Only the operator can write a decision.")
+        if "operator.decision" not in set(grants or ()):
+            raise Refusal(DECISION_FORBIDDEN, "Only an operator grant can write a decision.")
         results = cited_results or []
         verifications = cited_verifications or []
         if not results or not verifications:

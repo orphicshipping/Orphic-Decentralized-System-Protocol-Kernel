@@ -12,19 +12,20 @@ from tests.support import OdspTest
 class PanelTest(OdspTest):
     def test_panel_views_are_read_only(self) -> None:
         world = self.world(grants=["capabilities.list"])
+        grants = frozenset({"stage.evidence", "stage.result", "operator.review_resolve"})
         world.store.retain_stage(
             "evidence",
             "entity-9",
-            {"schema": "odsp.geographic_capture.v1"},
+            {"schema": "odsp.geographic_capture.v1", "record_type": "evidence"},
             actor="operator.local",
-            operator_id="operator.local",
+            grants=grants,
         )
         world.store.retain_stage(
             "result",
             "entity-9",
-            {"schema": "odsp.computation_result.v1", "value": 1},
-            actor="model.survey",
-            operator_id="operator.local",
+            {"schema": "odsp.computation_result.v1", "record_type": "result", "value": 1},
+            actor="operator.local",
+            grants=grants,
         )
         output = world.root / "panel.json"
         code = main(

@@ -532,18 +532,23 @@ class Facade:
 
     def resolve_review(self, review_id: str, outcome: str, note: str) -> dict[str, Any]:
         """Operator path. Not reachable from `call`."""
+        actor = self.policy.principal_id
+        if not self.policy.has("operator.review_resolve"):
+            raise Refusal(MISSING_GRANT, "The authenticated principal cannot resolve a review.")
         if not isinstance(note, str) or not _NOTE.fullmatch(note):
             raise Refusal(INVALID_ARGUMENT, "note is not plain text.")
-        receipt = self.store.resolve_review(review_id, outcome=outcome, note=note)
+        owner = self.store.review_owner(review_id)
+        if owner == actor:
+            raise Refusal(MISSING_GRANT, "A principal cannot resolve its own review.")
         self.store.audit(
-            principal_id=self.policy.operator_id,
+            principal_id=actor,
             kind="review",
             tool="operator.review_resolve",
             code=None,
-            subject_digest=receipt["subject_digest"],
-            detail={"review_id": review_id, "status": receipt["status"]},
+            subject_digest=owner,
+            detail={"review_id": review_id, "phase": "before_resolve", "outcome": outcome},
         )
-        return receipt
+        return self.store.resolve_review(review_id, outcome=outcome, note=note)
 
     def _parameters(self, instrument_id: str, parameters: Any) -> dict[str, Any]:
         if not isinstance(parameters, dict):
