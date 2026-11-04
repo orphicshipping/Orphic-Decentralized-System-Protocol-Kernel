@@ -4,8 +4,13 @@
 from __future__ import annotations
 
 import os
+import shutil
+import socket
 import sqlite3
+import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -148,6 +153,8 @@ class CoordinatorTest(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             NatsTransport().publish("bad subject", b"{}")
+        with self.assertRaises(ValueError):
+            NatsTransport().pull("bad subject")
         dsn = os.environ.get("ODSP_POSTGRES_DSN")
         if not dsn:
             self.skipTest("BLOCKED ODSP_POSTGRES_DSN is not set; Postgres is not contacted")
@@ -173,3 +180,46 @@ class CoordinatorTest(unittest.TestCase):
                 drop.commit()
             finally:
                 drop.close()
+
+    def test_nats_pull_reads_a_body_when_a_local_server_is_present(self) -> None:
+        from odsp.coordinator.transport import NatsTransport
+
+        binary = shutil.which("nats-server")
+        if not binary:
+            self.skipTest("BLOCKED nats-server release binary is not present. This is not production transport. C5 stays blocked.")
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        server = subprocess.Popen(
+            [binary, "-a", "127.0.0.1", "-p", str(port)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        url = f"nats://127.0.0.1:{port}"
+        try:
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.1):
+                        break
+                except OSError:
+                    if server.poll() is not None:
+                        self.fail("nats-server exited")
+                    time.sleep(0.02)
+            else:
+                self.fail("nats-server did not accept a connection")
+            found: dict[str, list[bytes]] = {}
+
+            def subscribe() -> None:
+                found["messages"] = NatsTransport(url).pull("coordinator.job")
+
+            worker = threading.Thread(target=subscribe)
+            worker.start()
+            time.sleep(0.15)
+            NatsTransport(url).publish("coordinator.job", b"{}")
+            worker.join(timeout=2)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(found["messages"], [b"{}"])
+        finally:
+            server.terminate()
+            server.wait(timeout=2)
