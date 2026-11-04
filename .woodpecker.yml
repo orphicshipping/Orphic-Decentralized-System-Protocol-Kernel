@@ -1,0 +1,22 @@
+# Unit suite for an owner-run Woodpecker server. Same commands as the unit job
+# in .github/workflows/ci.yml. pyproj==3.7.2 is the pin that ships PROJ 9.5.1.
+# ODSP_POSTGRES_DSN is not set, so the Postgres coordinator test skips.
+when:
+  - event: push
+    branch: main
+  - event: pull_request
+    branch: main
+
+matrix:
+  PYTHON_IMAGE:
+    - "docker.io/library/python:3.12.12-bookworm@sha256:c0abd0758831ad99b7a29e0c1a875da9c4abb9a2e3f21e2eeb585dbcadfb6cd0"
+    - "docker.io/library/python:3.13.9-bookworm@sha256:4f26056fb6ace322265b99c8441e7adae065a56720432e4e722ca921217a68e3"
+
+steps:
+  - name: unit
+    image: ${PYTHON_IMAGE}
+    pull: true
+    commands:
+      - python -m pip install -r requirements-test.txt
+      - python -m pip install --target "$HOME/.odsp-pin" "pyproj==3.7.2"
+      - ODSP_PYPROJ_PREFIX="$HOME/.odsp-pin" PYTHONPATH=src python -W error::ResourceWarning -m unittest discover -s tests -t .
