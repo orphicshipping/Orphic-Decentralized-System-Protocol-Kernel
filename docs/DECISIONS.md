@@ -166,7 +166,7 @@ Alternatives: leave the old id on the new bytes.
 
 Reason: a source change without a version bump hides the pin change.
 
-## D19. A release is one digest at the decision end of the stage chain
+## D23. A release is one digest at the decision end of the stage chain
 
 Decision: a release is a canonical manifest of already retained artifact and stage digests. One sha256 covers scope, members, schema and identity decisions (including `UNRESOLVED`), lineage, coverage, known limits, rights, the predecessor, and the sealing principal. Grades `sealed` < `attested` < `independently_verified` are rows on that digest. `independently_verified` requires a verification stage from a principal other than the sealer. One activation pointer per scope is what serving will read. Seal, attest, and activate are `python -m odsp.operator` commands. Each requires its own grant on the authenticated principal. Payload `agent_id`, `owner`, and principal fields are ignored. The fixture member is `logistics.operational_records` from an inline catalog. Nothing live is contacted. Release state stays in the evidence store.
 
@@ -176,7 +176,7 @@ Reason: a name can be reused. Serving the latest compiled manifest would hide wh
 
 Reversibility: a later change can add response stamps, supersession, and joins without changing the digest rule.
 
-## D20. A release carries the observation envelope and no equipment authority
+## D24. A release carries the observation envelope and no equipment authority
 
 Decision: the release manifest includes `observation_envelope`. That object references one member digest and records origin, time, clock status, frame, calibration, and uncertainty. `unresolved_uncertainty` names exactly the envelope fields whose value is `UNRESOLVED`. `authorizes_equipment` is false. A payload that sets it true is refused. Changing any envelope field changes the digest.
 

@@ -15,7 +15,7 @@ from odsp.panel import stage_rows, views
 from odsp.instruments.covariance import CaptureRejected
 from odsp.policy import PolicyError, load_policy
 from odsp.refusals import MISSING_GRANT, Refusal
-from odsp.store import Store
+from odsp.store import JournalError, Store
 from odsp.transport_stub import stream_transport_status
 
 
@@ -116,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         json.dump(stream_transport_status(), sys.stdout)
         sys.stdout.write("\n")
         return 0
+    store = None
     try:
         policy = load_policy(Path(args.policy))
         store = Store(Path(args.evidence_root))
@@ -275,9 +276,12 @@ def main(argv: list[str] | None = None) -> int:
             for event in store.audit_events():
                 sys.stdout.write(json.dumps(event, sort_keys=True) + "\n")
             return 0
-    except (PolicyError, CaptureRejected, Refusal, json.JSONDecodeError, OSError) as exc:
+    except (PolicyError, CaptureRejected, Refusal, JournalError, json.JSONDecodeError, OSError) as exc:
         sys.stderr.write(f"odsp-operator: {exc}\n")
         return 2
+    finally:
+        if store is not None:
+            store.close()
     return 2
 
 

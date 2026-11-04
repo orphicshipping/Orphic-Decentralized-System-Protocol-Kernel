@@ -9,6 +9,7 @@ Attestation grades bind to that digest. Serving reads the activation pointer.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from odsp.canonical import digest_of
@@ -163,23 +164,38 @@ def seal(store: Store, body: dict[str, Any], *, actor: str) -> dict[str, Any]:
     for member in manifest["members"]:
         if store.artifact_row(member["digest"]) is None and _stage(store, member["digest"]) is None:
             raise Refusal(RELEASE_EVIDENCE, "A release member is not a retained artifact.")
-    digest = digest_of(manifest)
+    try:
+        digest = digest_of(manifest)
+    except ValueError as exc:
+        raise Refusal(INVALID_ARGUMENT, "A release manifest must be finite JSON.") from exc
     existing = store.get_release(digest)
     if existing is None:
-        store.audit(
+
+        def change() -> dict[str, Any]:
+            store.put_release(digest=digest, scope=manifest["scope"], manifest=manifest, sealed_by=actor, commit=False)
+            store.put_release_grade(digest=digest, grade="sealed", principal_id=actor, evidence_digest=None, commit=False)
+            return {
+                "digest": digest,
+                "release_id": manifest["release_id"],
+                "grade": "sealed",
+                "scope": manifest["scope"],
+                "authorizes_equipment": False,
+            }
+
+        store._commit_with_audit(
+            change,
             principal_id=actor,
             kind="release",
             tool="operator.release_seal",
             code=None,
             subject_digest=digest,
-            detail={"phase": "seal", "scope": manifest["scope"], "release_id": manifest["release_id"]},
+            detail_of=lambda _receipt: {"phase": "seal", "scope": manifest["scope"], "release_id": manifest["release_id"]},
         )
-        store.put_release(digest=digest, scope=manifest["scope"], manifest=manifest, sealed_by=actor)
-        store.put_release_grade(digest=digest, grade="sealed", principal_id=actor, evidence_digest=None)
+    held = current_grade(store, digest) or "sealed"
     return {
         "digest": digest,
         "release_id": manifest["release_id"],
-        "grade": "sealed",
+        "grade": held,
         "scope": manifest["scope"],
         "authorizes_equipment": False,
     }
@@ -204,16 +220,28 @@ def attest(store: Store, *, digest: str, grade: str, evidence_digest: str | None
         stage = _stage(store, evidence_digest)
         if stage is None or stage["stage"] != "verification" or stage["actor"] != actor:
             raise Refusal(RELEASE_EVIDENCE, "Independent verification needs that principal's verification record.")
-    store.audit(
+        if not _verification_covers_release(store, evidence_digest, digest):
+            raise Refusal(RELEASE_EVIDENCE, "Independent verification must name this release digest.")
+
+    def change() -> dict[str, Any]:
+        store.put_release_grade(
+            digest=digest,
+            grade=grade,
+            principal_id=actor,
+            evidence_digest=evidence_digest,
+            commit=False,
+        )
+        return {"digest": digest, "grade": grade}
+
+    return store._commit_with_audit(
+        change,
         principal_id=actor,
         kind="release",
         tool="operator.release_attest",
         code=None,
         subject_digest=digest,
-        detail={"phase": "attest", "grade": grade, "evidence_digest": evidence_digest},
+        detail_of=lambda _receipt: {"phase": "attest", "grade": grade, "evidence_digest": evidence_digest},
     )
-    store.put_release_grade(digest=digest, grade=grade, principal_id=actor, evidence_digest=evidence_digest)
-    return {"digest": digest, "grade": grade}
 
 
 def activate(store: Store, *, scope: str, digest: str, minimum_grade: str, actor: str) -> dict[str, Any]:
@@ -225,24 +253,36 @@ def activate(store: Store, *, scope: str, digest: str, minimum_grade: str, actor
     held = current_grade(store, digest)
     if held is None or grade_rank(held) < grade_rank(minimum_grade):
         raise Refusal(RELEASE_GRADE, "Activation requires the release to meet the minimum grade.")
-    store.audit(
+    def change() -> dict[str, Any]:
+        activated_at = store.activate_release(scope=scope, digest=digest, minimum_grade=minimum_grade, commit=False)
+        return {
+            "scope": scope,
+            "digest": digest,
+            "release_id": record["manifest"]["release_id"],
+            "grade": held,
+            "activated_at": activated_at,
+            "minimum_grade": minimum_grade,
+        }
+
+    return store._commit_with_audit(
+        change,
         principal_id=actor,
         kind="release",
         tool="operator.release_activate",
         code=None,
         subject_digest=digest,
-        detail={"phase": "activate", "scope": scope, "minimum_grade": minimum_grade},
+        detail_of=lambda _receipt: {"phase": "activate", "scope": scope, "minimum_grade": minimum_grade},
     )
-    activated_at = store.activate_release(scope=scope, digest=digest, minimum_grade=minimum_grade)
-    return {
-        "scope": scope,
-        "digest": digest,
-        "release_id": record["manifest"]["release_id"],
-        "grade": held,
-        "activated_at": activated_at,
-        "minimum_grade": minimum_grade,
-    }
 
 
 def _stage(store: Store, identity: str) -> dict[str, Any] | None:
     return store.stage_row(identity)
+
+
+def _verification_covers_release(store: Store, evidence_digest: str, release_digest: str) -> bool:
+    try:
+        record = json.loads(store.read_blob(evidence_digest))
+    except (OSError, json.JSONDecodeError, Refusal):
+        return False
+    body = record.get("body") if isinstance(record, dict) else None
+    return isinstance(body, dict) and body.get("release_digest") == release_digest

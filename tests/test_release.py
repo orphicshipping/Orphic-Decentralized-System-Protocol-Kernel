@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import io
 import json
+from contextlib import redirect_stderr
 
 from odsp.canonical import digest_of
 from odsp.capability_map import load_families
@@ -162,7 +164,12 @@ class ReleaseManifestTest(OdspTest):
         identity = world.store.retain_stage(
             "verification",
             "caravan-fixture",
-            {"schema": "odsp.stage_body.v1", "record_type": "verification", "note": "separate principal"},
+            {
+                "schema": "odsp.stage_body.v1",
+                "record_type": "verification",
+                "note": "separate principal",
+                "release_digest": sealed["digest"],
+            },
             actor=policy.principal_id,
             grants=policy.grants,
         )["identity"]
@@ -252,7 +259,12 @@ class ReleaseManifestTest(OdspTest):
         identity = world.store.retain_stage(
             "verification",
             "caravan-fixture",
-            {"schema": "odsp.stage_body.v1", "record_type": "verification", "note": "separate principal"},
+            {
+                "schema": "odsp.stage_body.v1",
+                "record_type": "verification",
+                "note": "separate principal",
+                "release_digest": sealed["digest"],
+            },
             actor=verifier.principal_id,
             grants=verifier.grants,
         )["identity"]
@@ -295,39 +307,45 @@ class ReleaseManifestTest(OdspTest):
             ["operator.release_seal"],
             instruments=["logistics.operational_records@1.0.0"],
         )
-        denied_attest = main(
-            [
-                "release-attest",
-                "--policy",
-                str(seal_only),
-                "--evidence-root",
-                str(world.store.root),
-                "--digest",
-                sealed["digest"],
-                "--grade",
-                "attested",
-                "--evidence",
-                member,
-            ]
-        )
+        err = io.StringIO()
+        with redirect_stderr(err):
+            denied_attest = main(
+                [
+                    "release-attest",
+                    "--policy",
+                    str(seal_only),
+                    "--evidence-root",
+                    str(world.store.root),
+                    "--digest",
+                    sealed["digest"],
+                    "--grade",
+                    "attested",
+                    "--evidence",
+                    member,
+                ]
+            )
         self.assertEqual(denied_attest, 2)
+        self.assertIn("cannot attest a release", err.getvalue())
         self.assertEqual(current_grade(world.store, sealed["digest"]), "sealed")
-        denied_activate = main(
-            [
-                "release-activate",
-                "--policy",
-                str(seal_only),
-                "--evidence-root",
-                str(world.store.root),
-                "--scope",
-                "movement.logistics",
-                "--digest",
-                sealed["digest"],
-                "--minimum-grade",
-                "sealed",
-            ]
-        )
+        err = io.StringIO()
+        with redirect_stderr(err):
+            denied_activate = main(
+                [
+                    "release-activate",
+                    "--policy",
+                    str(seal_only),
+                    "--evidence-root",
+                    str(world.store.root),
+                    "--scope",
+                    "movement.logistics",
+                    "--digest",
+                    sealed["digest"],
+                    "--minimum-grade",
+                    "sealed",
+                ]
+            )
         self.assertEqual(denied_activate, 2)
+        self.assertIn("cannot activate a release", err.getvalue())
         self.assertIsNone(world.store.active_release("movement.logistics"))
 
     def test_the_envelope_is_required_and_a_release_confers_no_equipment_authority(self) -> None:
@@ -375,3 +393,105 @@ class ReleaseManifestTest(OdspTest):
         families = load_families()
         by_id = {item["id"]: item["status"] for family in families["families"] for item in family["capabilities"]}
         self.assertEqual(by_id["firm.release"], "IMPLEMENTED-LOCAL")
+
+    def test_reseal_reports_the_grade_the_release_holds(self) -> None:
+        member, world = self._member()
+        first = seal(world.store, _body(member), actor="operator.release")
+        attest(world.store, digest=first["digest"], grade="attested", evidence_digest=member, actor="operator.release")
+        again = seal(world.store, _body(member), actor="operator.release")
+        self.assertEqual(again["digest"], first["digest"])
+        self.assertEqual(again["grade"], "attested")
+
+    def test_a_non_finite_manifest_is_a_refusal(self) -> None:
+        member, world = self._member()
+        body = _body(member)
+        body["coverage"]["statement"] = float("nan")
+        with self.assertRaises(Refusal) as caught:
+            seal(world.store, body, actor="operator.release")
+        self.assertEqual(caught.exception.code, "invalid_argument")
+        self.assertEqual(int(world.store._db.execute("SELECT COUNT(*) FROM releases").fetchone()[0]), 0)
+
+    def test_attestation_evidence_must_be_retained_and_the_sealer_cannot_verify(self) -> None:
+        member, world = self._member()
+        sealed = seal(world.store, _body(member), actor="operator.release")
+        missing = "sha256:" + "ab" * 32
+        with self.assertRaises(Refusal) as unretained:
+            attest(
+                world.store,
+                digest=sealed["digest"],
+                grade="attested",
+                evidence_digest=missing,
+                actor="operator.release",
+            )
+        self.assertEqual(unretained.exception.message, "Attestation evidence is not retained.")
+        self.assertEqual(current_grade(world.store, sealed["digest"]), "sealed")
+        self.assertFalse(any(event["tool"] == "operator.release_attest" for event in world.store.audit_events()))
+        attest(world.store, digest=sealed["digest"], grade="attested", evidence_digest=member, actor="operator.release")
+        own = world.store.retain_stage(
+            "verification",
+            "caravan-fixture",
+            {
+                "schema": "odsp.stage_body.v1",
+                "record_type": "verification",
+                "release_digest": sealed["digest"],
+            },
+            actor="operator.release",
+            grants=frozenset({"stage.verification", "operator.release_attest"}),
+        )["identity"]
+        with self.assertRaises(Refusal) as same:
+            attest(
+                world.store,
+                digest=sealed["digest"],
+                grade="independently_verified",
+                evidence_digest=own,
+                actor="operator.release",
+            )
+        self.assertEqual(same.exception.code, RELEASE_VERIFIER)
+        self.assertEqual(current_grade(world.store, sealed["digest"]), "attested")
+
+    def test_independent_verification_must_name_this_release_digest(self) -> None:
+        member, world = self._member()
+        sealed = seal(world.store, _body(member), actor="operator.release")
+        attest(world.store, digest=sealed["digest"], grade="attested", evidence_digest=member, actor="operator.release")
+        verifier = load_policy(
+            write_policy(
+                world.root,
+                "operator.verify",
+                ["operator.release_attest", "stage.verification"],
+                instruments=["logistics.operational_records@1.0.0"],
+            )
+        )
+        other = "sha256:" + "11" * 32
+        identity = world.store.retain_stage(
+            "verification",
+            "caravan-fixture",
+            {
+                "schema": "odsp.stage_body.v1",
+                "record_type": "verification",
+                "release_digest": other,
+            },
+            actor=verifier.principal_id,
+            grants=verifier.grants,
+        )["identity"]
+        with self.assertRaises(Refusal) as caught:
+            attest(
+                world.store,
+                digest=sealed["digest"],
+                grade="independently_verified",
+                evidence_digest=identity,
+                actor=verifier.principal_id,
+            )
+        self.assertEqual(caught.exception.message, "Independent verification must name this release digest.")
+        self.assertEqual(current_grade(world.store, sealed["digest"]), "attested")
+
+    def test_a_release_grade_cannot_be_recorded_twice(self) -> None:
+        member, world = self._member()
+        sealed = seal(world.store, _body(member), actor="operator.release")
+        with self.assertRaises(Exception):
+            world.store.put_release_grade(
+                digest=sealed["digest"],
+                grade="sealed",
+                principal_id="operator.release",
+                evidence_digest=None,
+            )
+        self.assertEqual(len(world.store.release_grade_rows(sealed["digest"])), 1)

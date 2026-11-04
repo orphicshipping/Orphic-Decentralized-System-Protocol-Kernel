@@ -231,7 +231,8 @@ class Store:
                 grade TEXT NOT NULL,
                 principal_id TEXT NOT NULL,
                 evidence_digest TEXT,
-                recorded_at TEXT NOT NULL
+                recorded_at TEXT NOT NULL,
+                UNIQUE (digest, grade)
             );
             CREATE TABLE IF NOT EXISTS release_activation (
                 scope TEXT PRIMARY KEY,
@@ -250,6 +251,9 @@ class Store:
                 detail TEXT NOT NULL
             );
             """
+        )
+        self._db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS release_grades_digest_grade ON release_grades (digest, grade)"
         )
         self._db.commit()
 
@@ -741,6 +745,45 @@ class Store:
             "resolved_at": row["resolved_at"],
         }
 
+    def _commit_with_audit(
+        self,
+        change: Any,
+        *,
+        principal_id: str,
+        kind: str,
+        tool: str | None,
+        code: str | None,
+        subject_digest: str | None,
+        detail_of: Any,
+    ) -> Any:
+        """Run a state change and its audit event in one transaction."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            offset: int | None = None
+            prior_anchor: bytes | None = None
+            started_audit = False
+            try:
+                result = change()
+                started_audit = True
+                offset, prior_anchor = self._record_audit(
+                    principal_id=principal_id,
+                    kind=kind,
+                    tool=tool,
+                    code=code,
+                    subject_digest=subject_digest,
+                    detail=detail_of(result),
+                )
+                self._commit_audit()
+                return result
+            except Exception as exc:
+                self._db.rollback()
+                if offset is not None:
+                    self._truncate_jsonl(offset)
+                    self._restore_anchor(prior_anchor)
+                if started_audit:
+                    raise JournalError("audit journal write failed") from exc
+                raise
+
     def audit(
         self,
         *,
@@ -751,46 +794,66 @@ class Store:
         subject_digest: str | None,
         detail: dict[str, Any],
     ) -> None:
-        ts = _now()
-        encoded = canonical_bytes(detail).decode("ascii")
         offset: int | None = None
         prior_anchor: bytes | None = None
         with self._lock:
             try:
                 self._db.execute("BEGIN IMMEDIATE")
-                cursor = self._db.execute(
-                    """
-                    INSERT INTO audit (ts, principal_id, kind, tool, code, subject_digest, detail)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (ts, principal_id, kind, tool, code, subject_digest, encoded),
+                offset, prior_anchor = self._record_audit(
+                    principal_id=principal_id,
+                    kind=kind,
+                    tool=tool,
+                    code=code,
+                    subject_digest=subject_digest,
+                    detail=detail,
                 )
-                seq = cursor.lastrowid
-                previous = self._head_hash()
-                event = link_event(
-                    {
-                        "seq": seq,
-                        "ts": ts,
-                        "principal_id": principal_id,
-                        "kind": kind,
-                        "tool": tool,
-                        "code": code,
-                        "subject_digest": subject_digest,
-                        "detail": detail,
-                    },
-                    previous,
-                )
-                prior_anchor = self._anchor_bytes()
-                offset = self._append_jsonl(event)
-                self._write_anchor(event["record_hash"], int(seq))
                 self._commit_audit()
             except Exception as exc:
                 self._db.rollback()
                 if offset is not None:
                     self._truncate_jsonl(offset)
-                if offset is not None:
                     self._restore_anchor(prior_anchor)
                 raise JournalError("audit journal write failed") from exc
+
+    def _record_audit(
+        self,
+        *,
+        principal_id: str,
+        kind: str,
+        tool: str | None,
+        code: str | None,
+        subject_digest: str | None,
+        detail: dict[str, Any],
+    ) -> tuple[int, bytes | None]:
+        """Append one audit row. The caller owns the open transaction."""
+        encoded = canonical_bytes(detail).decode("ascii")
+        ts = _now()
+        cursor = self._db.execute(
+            """
+            INSERT INTO audit (ts, principal_id, kind, tool, code, subject_digest, detail)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (ts, principal_id, kind, tool, code, subject_digest, encoded),
+        )
+        seq = cursor.lastrowid
+        previous = self._head_hash()
+        event = link_event(
+            {
+                "seq": seq,
+                "ts": ts,
+                "principal_id": principal_id,
+                "kind": kind,
+                "tool": tool,
+                "code": code,
+                "subject_digest": subject_digest,
+                "detail": detail,
+            },
+            previous,
+        )
+        prior_anchor = self._anchor_bytes()
+        offset = self._append_jsonl(event)
+        self._write_anchor(event["record_hash"], int(seq))
+        return offset, prior_anchor
 
     def _commit_audit(self) -> None:
         self._db.commit()
@@ -1118,8 +1181,8 @@ class Store:
             ).fetchone()
         return None if row is None else dict(row)
 
-    def put_release(self, *, digest: str, scope: str, manifest: dict[str, Any], sealed_by: str) -> None:
-        with self._lock:
+    def put_release(self, *, digest: str, scope: str, manifest: dict[str, Any], sealed_by: str, commit: bool = True) -> None:
+        def write() -> None:
             self._db.execute(
                 """
                 INSERT INTO releases (digest, scope, manifest, sealed_by, sealed_at, predecessor)
@@ -1134,7 +1197,18 @@ class Store:
                     manifest.get("predecessor"),
                 ),
             )
-            self._db.commit()
+
+        if not commit:
+            write()
+            return
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                write()
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
 
     def get_release(self, digest: str) -> dict[str, Any] | None:
         with self._lock:
@@ -1170,8 +1244,9 @@ class Store:
         grade: str,
         principal_id: str,
         evidence_digest: str | None,
+        commit: bool = True,
     ) -> None:
-        with self._lock:
+        def write() -> None:
             self._db.execute(
                 """
                 INSERT INTO release_grades (digest, grade, principal_id, evidence_digest, recorded_at)
@@ -1179,11 +1254,23 @@ class Store:
                 """,
                 (digest, grade, principal_id, evidence_digest, _now()),
             )
-            self._db.commit()
 
-    def activate_release(self, *, scope: str, digest: str, minimum_grade: str) -> str:
-        activated_at = _now()
+        if not commit:
+            write()
+            return
         with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                write()
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+
+    def activate_release(self, *, scope: str, digest: str, minimum_grade: str, commit: bool = True) -> str:
+        activated_at = _now()
+
+        def write() -> None:
             self._db.execute(
                 """
                 INSERT INTO release_activation (scope, digest, minimum_grade, activated_at)
@@ -1195,7 +1282,18 @@ class Store:
                 """,
                 (scope, digest, minimum_grade, activated_at),
             )
-            self._db.commit()
+
+        if not commit:
+            write()
+            return activated_at
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                write()
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
         return activated_at
 
     def active_release(self, scope: str) -> dict[str, Any] | None:
