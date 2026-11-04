@@ -129,3 +129,33 @@ Alternatives: a self-hosted runner; or skip CI because this environment cannot s
 Reason: the mandate asks for fresh CI. This workspace cannot observe a GitHub Actions run of a workflow that is not on `main`. The workflow file is the gate definition. Prerequisite for a green CI receipt: the workflow runs on GitHub after the branch is pushed.
 
 Reversibility: the workflow is one file.
+
+## D14. Heavy runtimes are qualified only when the pin installs
+
+Decision: Cantera 3.2.0 imports and reports that version. Julia 1.10.12 from the official linux tarball reports `julia version 1.10.12`. HOOMD 7.2.0 stays BLOCKED. The exact installer error is `ERROR: No matching distribution found for hoomd==7.2.0 (from versions: none)`. The thermochemical RK4 benchmark and the in-process molecular references do not call those runtimes. NumPy 2.4.3 is installed because Cantera requires it. The kernel covariance path still does not import NumPy.
+
+Alternatives: treat a missing wheel as a reason to skip the pin; or vendor HOOMD.
+
+Reason: the mandate says to install the pilot pins and to keep a runtime blocked only when installation fails, with the exact error.
+
+Reversibility: a later wheel can clear the HOOMD block without changing the reference functions.
+
+## D15. The GSC local-frame revision is not in the mirror
+
+Decision: the RS worker pin remains `056dd42cce3131d772273aa41ad232e79ac3e729` in `giasonpooni/Geospatial-Systems-Compiler`, `tools/ciw-rs`. That is the NDVI worker, not the local-frame worker. `docs/GIS_RS_EXECUTION.md` tells the operator to pass `--gsc-revision FULL_PINNED_COMMIT`. No concrete local-frame SHA is in the mirror. Read-only lookups returned `remote: Repository not found` for `atomtrapping/Notations-Metrology-Adapter` at `f863bdd69d49224e0cdc871943bbb052e5b0a975`, for `giasonpooni/Geospatial-Systems-Compiler`, for `orphicsystems/Geospatial-Systems-Compiler`, and for `orphicsystems/Orphic-Decentralized-System-Pilot`.
+
+Alternatives: copy the RS SHA into the local-frame field; or invent a revision.
+
+Reason: the two workers are different operations. A copied SHA would be a false pin.
+
+Reversibility: record the SHA when a readable checkout names it.
+
+## D16. Bubblewrap is an optional argv, not the instrument sandbox
+
+Decision: `ProcessPolicy` can build a `bwrap --unshare-all` argument list. `resolve` still reports `sandbox: pivot_root`. If `bwrap` is absent, bubblewrap mode raises `bubblewrap_missing`.
+
+Alternatives: replace the companion with bubblewrap; or omit the argv.
+
+Reason: the mandate keeps pivot_root as the default and asks for optional bubblewrap.
+
+Reversibility: a reviewed host can select bubblewrap later without changing the companion default.

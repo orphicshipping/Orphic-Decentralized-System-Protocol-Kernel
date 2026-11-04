@@ -16,5 +16,5 @@ Workstreams W1–W9 branch from `6b1060757418264df195bd458639c49395ef31df`. Rece
 | Gate | Commit | Command | Result | Timestamp |
 |---|---|---|---|---|
 | Baseline main | `6b1060757418264df195bd458639c49395ef31df` | PR #2 and PR #3 merged | recorded | 2026-11-03T23:39:00Z |
-| W1–W9 unit suite | `96cd80a63bbaca43dbe298ac9be20d76b8c4b3e7` | `PYTHONPATH=src python3 -W error::ResourceWarning -m unittest discover -s tests -t .` | 69 tests, OK, 3.570s | 2026-11-03T23:50:00Z |
-| GitHub Actions | not run here | `.github/workflows/ci.yml` | BLOCKED on a GitHub-hosted run after the workflow is on the branch GitHub executes | 2026-11-03T23:50:00Z |
+| W1–W9 unit suite | `7d2b8e29b4665e2d22959f53c34601b7815b1106` | `PYTHONPATH=src python3 -W error::ResourceWarning -m unittest discover -s tests -t .` | 86 tests, OK, 3.708s | 2026-11-04T00:43:40Z |
+| GitHub Actions | pending push of this branch | `.github/workflows/ci.yml` | observed after push; see the run URL in the completion report | 2026-11-04T00:43:40Z |
