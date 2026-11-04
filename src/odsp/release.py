@@ -456,32 +456,54 @@ def authorize_join(
 ) -> dict[str, Any]:
     if left_digest == right_digest:
         raise Refusal(INVALID_ARGUMENT, "A join does not collapse two identities into one.")
+    if store.find_join(left_digest, right_digest) is not None:
+        raise Refusal(INVALID_ARGUMENT, "That join is already authorized.")
     left = store.get_release(left_digest)
     right = store.get_release(right_digest)
-    if left is None or right is None or left["scope"] == right["scope"]:
+    if left is None or right is None:
+        raise Refusal(RELEASE_UNSEALED, "A join needs two sealed releases in different scopes.")
+    if current_grade(store, left_digest) is None or current_grade(store, right_digest) is None:
+        raise Refusal(RELEASE_UNSEALED, "A join needs two sealed releases. An ungraded release cannot be joined.")
+    if left["scope"] == right["scope"]:
         raise Refusal(RELEASE_UNSEALED, "A join needs two sealed releases in different scopes.")
     if not evidence:
         raise Refusal(RELEASE_EVIDENCE, "A join mapping needs evidence digests.")
+    left_members = {member["digest"] for member in left["manifest"]["members"]}
+    right_members = {member["digest"] for member in right["manifest"]["members"]}
     for digest in evidence:
         if store.artifact_row(digest) is None and _stage(store, digest) is None:
             raise Refusal(RELEASE_EVIDENCE, "Join evidence is not retained.")
-    store.audit(
+        if digest not in left_members and digest not in right_members:
+            raise Refusal(RELEASE_EVIDENCE, "Join evidence must belong to the two releases.")
+    if not (set(evidence) & left_members) or not (set(evidence) & right_members):
+        raise Refusal(RELEASE_EVIDENCE, "Join evidence must belong to both releases.")
+
+    def change() -> dict[str, Any]:
+        store.put_join(
+            left_digest=left_digest,
+            right_digest=right_digest,
+            evidence=list(evidence),
+            actor=actor,
+            commit=False,
+        )
+        return {
+            "status": "authorized",
+            "left": left_digest,
+            "right": right_digest,
+            "evidence": list(evidence),
+            "identities_collapsed": False,
+            "authorizes_equipment": False,
+        }
+
+    return store._commit_with_audit(
+        change,
         principal_id=actor,
         kind="release",
         tool="operator.release_join",
         code=None,
         subject_digest=left_digest,
-        detail={"phase": "join", "right": right_digest, "evidence": evidence},
+        detail_of=lambda _receipt: {"phase": "join", "right": right_digest, "evidence": evidence},
     )
-    store.put_join(left_digest=left_digest, right_digest=right_digest, evidence=list(evidence), actor=actor)
-    return {
-        "status": "authorized",
-        "left": left_digest,
-        "right": right_digest,
-        "evidence": list(evidence),
-        "identities_collapsed": False,
-        "authorizes_equipment": False,
-    }
 
 
 def join_releases(store: Store, *, left_digest: str, right_digest: str) -> dict[str, Any]:

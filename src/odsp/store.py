@@ -1496,8 +1496,8 @@ class Store:
                 self._db.rollback()
                 raise
 
-    def put_join(self, *, left_digest: str, right_digest: str, evidence: list[str], actor: str) -> None:
-        with self._lock:
+    def put_join(self, *, left_digest: str, right_digest: str, evidence: list[str], actor: str, commit: bool = True) -> None:
+        def write() -> None:
             self._db.execute(
                 """
                 INSERT INTO release_joins (left_digest, right_digest, evidence, actor, created_at)
@@ -1505,7 +1505,18 @@ class Store:
                 """,
                 (left_digest, right_digest, canonical_bytes(evidence).decode("ascii"), actor, _now()),
             )
-            self._db.commit()
+
+        if not commit:
+            write()
+            return
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                write()
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
 
     def find_join(self, left_digest: str, right_digest: str) -> dict[str, Any] | None:
         with self._lock:

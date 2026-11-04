@@ -196,9 +196,9 @@ Reason: a member digest is part of the release. A session that read that member 
 
 Reversibility: the notice table can later feed a transport. This decision does not open one.
 
-## D22. A cross-scope join is UNRESOLVED without an authorized mapping
+## D26. A cross-scope join is UNRESOLVED without an authorized mapping
 
-Decision: `join_releases` returns `UNRESOLVED` unless an operator with `operator.release_join` has recorded a mapping that carries retained evidence digests. The two release digests are both returned. They are not collapsed into one identity. `authorizes_equipment` stays false. The model surface has no join tool.
+Decision: `join_releases` returns `UNRESOLVED` unless an operator with `operator.release_join` has recorded a mapping that carries retained evidence digests. The two release digests are both returned. They are not collapsed into one identity. `authorizes_equipment` stays false. The model surface has no join tool. An ungraded release, one with no grade row, cannot be joined. Sealing writes the sealed grade in the same transaction as the release, so a sealed release is not ungraded. A repeated join, including the left and right swapped, is a Refusal and writes no audit row. Evidence must be retained and must be a member of each release.
 
 Alternatives: merge the scopes when the member digests match; or let the model authorize the mapping.
 
