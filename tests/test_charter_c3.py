@@ -91,3 +91,40 @@ class CharterCoordinatorTest(OdspTest):
             self.assertEqual(published.hosted_failover, "SPECIFIED")
             self.assertIn("PlanetScale", published.planetscale)
             published.close()
+
+    def test_restore_refuses_a_snapshot_missing_exclusives(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service = _open(root / "source.sqlite")
+            snapshot = service.checkpoint()
+            service.close()
+            del snapshot["exclusives"]
+            restored = _open(root / "restored.sqlite")
+            with self.assertRaises(ValueError) as caught:
+                restored.restore(snapshot)
+            self.assertEqual(str(caught.exception), "checkpoint is missing exclusives")
+            restored.close()
+
+    def test_exclusives_are_part_of_the_checkpoint_digest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = _open(Path(tmp) / "digest.sqlite")
+            before = service.checkpoint()
+            service.backend.execute(
+                "INSERT INTO exclusives (name, holder) VALUES (?, ?)",
+                ("gauge", "coordinator"),
+            )
+            service.backend.commit()
+            after = service.checkpoint()
+            self.assertEqual(after["exclusives"], [("gauge", "coordinator")])
+            self.assertNotEqual(before["digest"], after["digest"])
+            self.assertEqual(before["chain"], after["chain"])
+            service.close()
+
+    def test_a_bad_exclusive_name_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = _open(Path(tmp) / "name.sqlite")
+            with self.assertRaises(ValueError) as caught:
+                service.hold_exclusive("not-a-name")
+            self.assertEqual(str(caught.exception), "exclusive resource name is not usable")
+            self.assertEqual(int(service.backend.execute("SELECT COUNT(*) FROM exclusives").fetchone()[0]), 0)
+            service.close()
