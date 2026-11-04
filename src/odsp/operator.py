@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from odsp.facade import Facade
+from odsp.panel import stage_rows, views
 from odsp.instruments.covariance import CaptureRejected
 from odsp.policy import PolicyError, load_policy
 from odsp.refusals import Refusal
@@ -69,6 +70,11 @@ def main(argv: list[str] | None = None) -> int:
     review_view.add_argument("--evidence-root", required=True)
     review_view.add_argument("--output", required=True)
 
+    panel = sub.add_parser("panel")
+    panel.add_argument("--policy", required=True)
+    panel.add_argument("--evidence-root", required=True)
+    panel.add_argument("--output", required=True)
+
     args = parser.parse_args(argv)
     if args.command == "transport-status":
         json.dump(stream_transport_status(), sys.stdout)
@@ -126,9 +132,18 @@ def main(argv: list[str] | None = None) -> int:
             ]
             for row in rows:
                 lines.append(f"<li>{row['review_id']} {row['status']} {row['subject_digest']}</li>")
+            lines.append("</ul><h2>Stage chain</h2><ul>")
+            for stage in stage_rows(store):
+                lines.append(f"<li>{stage['entity_id']} {stage['stage']} {stage['identity']}</li>")
             lines.append("</ul></body></html>")
             Path(args.output).write_text("".join(lines), encoding="utf-8")
             json.dump({"reviews": len(rows)}, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "panel":
+            document = views(store)
+            Path(args.output).write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
+            json.dump({"views": ["map", "graph", "timeline"], "resolves_reviews": False}, sys.stdout)
             sys.stdout.write("\n")
             return 0
         if args.command == "audit":
