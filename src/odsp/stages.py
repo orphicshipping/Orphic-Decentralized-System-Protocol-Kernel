@@ -67,7 +67,9 @@ def prepare_stage(
     if not isinstance(body, dict) or body.get("record_type") != stage:
         raise Refusal(STAGE_FORBIDDEN, "Stage record_type does not match the stage being retained.")
     refuse_control_fields(body)
-    if body.get("record_type") in {"computation", "result"} and stage in _FORBIDDEN_AS:
+    # record_type already matches the stage, so a computation smuggled as
+    # evidence is visible only on the schema.
+    if stage in _FORBIDDEN_AS and body.get("schema") == COMPUTATION_SCHEMA:
         raise Refusal(STAGE_FORBIDDEN, "A computation result cannot be retained as evidence or admitted state.")
     if stage == "decision":
         if "operator.decision" not in set(grants or ()):

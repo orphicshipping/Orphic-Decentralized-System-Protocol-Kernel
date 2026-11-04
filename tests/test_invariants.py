@@ -60,9 +60,25 @@ class StageInvariantTest(OdspTest):
         self.assertEqual(caught.exception.message, "A stage record cannot name a principal. The host supplies identity.")
 
     def test_a_computation_cannot_become_evidence(self) -> None:
-        with self.assertRaises(Refusal) as caught:
-            prepare_stage("evidence", "place-1", {"schema": "odsp.computation_result.v1", "record_type": "computation"}, actor="operator.local", grants=_OPERATOR)
-        self.assertEqual(caught.exception.code, STAGE_FORBIDDEN)
+        for stage in ("evidence", "admitted_state"):
+            with self.assertRaises(Refusal) as caught:
+                prepare_stage(
+                    stage,
+                    "place-1",
+                    {"schema": "odsp.computation_result.v1", "record_type": stage, "value": 1},
+                    actor="operator.local",
+                    grants=_OPERATOR,
+                )
+            self.assertEqual(caught.exception.code, STAGE_FORBIDDEN)
+            self.assertEqual(caught.exception.message, "A computation result cannot be retained as evidence or admitted state.")
+        kept = prepare_stage(
+            "evidence",
+            "place-1",
+            {"schema": "odsp.geographic_capture.v1", "record_type": "evidence"},
+            actor="operator.local",
+            grants=_OPERATOR,
+        )
+        self.assertEqual(kept["stage"], "evidence")
 
     def test_a_decision_keeps_citations_and_needs_the_operator_grant(self) -> None:
         result = "sha256:" + "ab" * 32
@@ -90,6 +106,42 @@ class StageInvariantTest(OdspTest):
         self.assertEqual(decided["cited_results"], [result])
         self.assertEqual(decided["cited_verifications"], [verification])
         self.assertEqual(decided["entity_id"], "place-1")
+
+    def test_a_decision_requires_one_verification_digest(self) -> None:
+        result = "sha256:" + "ab" * 32
+        verification = "sha256:" + "cd" * 32
+        other = "sha256:" + "ef" * 32
+        with self.assertRaises(Refusal) as caught:
+            prepare_stage(
+                "decision",
+                "place-1",
+                _body("decision", choice="hold"),
+                actor="operator.local",
+                grants=_OPERATOR,
+                cited_results=[result],
+                cited_verifications=[],
+            )
+        self.assertEqual(caught.exception.message, "A decision cites the results and verifications it used.")
+        decided = prepare_stage(
+            "decision",
+            "place-1",
+            _body("decision", choice="hold"),
+            actor="operator.local",
+            grants=_OPERATOR,
+            cited_results=[result],
+            cited_verifications=[verification],
+        )
+        self.assertEqual(decided["cited_verifications"], [verification])
+        swapped = prepare_stage(
+            "decision",
+            "place-1",
+            _body("decision", choice="hold"),
+            actor="operator.local",
+            grants=_OPERATOR,
+            cited_results=[result],
+            cited_verifications=[other],
+        )
+        self.assertNotEqual(decided["identity"], swapped["identity"])
 
     def test_observation_bytes_stay_when_a_result_is_retained(self) -> None:
         world = self.world(grants=["capabilities.list"])

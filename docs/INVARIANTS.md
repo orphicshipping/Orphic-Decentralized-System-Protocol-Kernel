@@ -17,7 +17,7 @@ Preserved means the named value is the same after the step. Allowed to change me
 | published job → `recover_lost` | status stays `running`; no `UPDATE` | refusal `not_a_lost_intent` | Lost-intent guard |
 | second exclusive holder | one exclusive row | refusal `exclusive_resource_busy` | Insert is not issued |
 
-Coordinator `resume` on this branch does not yet apply the request-digest check. That check is the separate resume PR. This table does not claim it.
+Coordinator `resume` applies the same canonical request digest as `submit` (`_request_digest` of the operation and the arguments). A mismatch is refused with `idempotency_key_conflict` and writes nothing. Key order does not change the digest.
 
 Order is not assumed to commute. `canonical_object` and `coordinator_request_digest` are order-independent because the canonical bytes sort keys. `stage_citation_order` is order-sensitive: reversing cited digests changes the decision identity.
 

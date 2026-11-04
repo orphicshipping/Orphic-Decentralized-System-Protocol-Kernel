@@ -7,7 +7,7 @@ import random
 
 from odsp.canonical import digest_of
 from odsp.coordinator.service import _digest
-from odsp.order_properties import ORDER_INDEPENDENT, ORDER_SENSITIVE
+from odsp.order_properties import declared_order
 from odsp.stages import prepare_stage
 from tests.support import OdspTest
 
@@ -23,21 +23,22 @@ def _shuffle_keys(mapping: dict, rng: random.Random) -> dict:
 
 class OrderPropertyTest(OdspTest):
     def test_shuffled_keys_keep_an_order_independent_digest(self) -> None:
-        self.assertIn("canonical_object", ORDER_INDEPENDENT)
-        self.assertIn("coordinator_request_digest", ORDER_INDEPENDENT)
         base = {"b": 1, "a": {"z": 2, "y": [3, 1]}, "c": "place"}
         rng = random.Random(_SEED)
         first = digest_of(base)
         request = _digest({"operation": "measure", "arguments": base})
+        measured = "independent"
         for _ in range(8):
             shuffled = _shuffle_keys(base, rng)
-            self.assertEqual(digest_of(shuffled), first)
-            self.assertEqual(_digest({"operation": "measure", "arguments": _shuffle_keys(base, rng)}), request)
-        self.assertNotIn("canonical_object", ORDER_SENSITIVE)
+            if digest_of(shuffled) != first:
+                measured = "sensitive"
+            arguments = _shuffle_keys(base, rng)
+            if _digest({"operation": "measure", "arguments": arguments}) != request:
+                measured = "sensitive"
+        self.assertEqual(declared_order("canonical_object"), measured)
+        self.assertEqual(declared_order("coordinator_request_digest"), measured)
 
     def test_citation_order_changes_the_decision_identity(self) -> None:
-        self.assertIn("stage_citation_order", ORDER_SENSITIVE)
-        self.assertNotIn("stage_citation_order", ORDER_INDEPENDENT)
         left = "sha256:" + "ab" * 32
         right = "sha256:" + "cd" * 32
         body = {"schema": "odsp.decision.v1", "record_type": "decision", "choice": "hold"}
@@ -59,4 +60,5 @@ class OrderPropertyTest(OdspTest):
             cited_results=[right, left],
             cited_verifications=[right],
         )
-        self.assertNotEqual(forward["identity"], backward["identity"])
+        measured = "sensitive" if forward["identity"] != backward["identity"] else "independent"
+        self.assertEqual(declared_order("stage_citation_order"), measured)

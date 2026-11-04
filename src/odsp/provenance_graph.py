@@ -60,20 +60,31 @@ def affected(nodes: dict[str, dict[str, Any]], source_digest: str) -> frozenset[
 
 
 def _refuse_cycle(nodes: dict[str, dict[str, Any]]) -> None:
+    """Refuse a cycle without recursing into the input chain.
+
+    A chain a few thousand records deep is a normal provenance graph. A
+    recursive walk raises RecursionError before it can return a Refusal.
+    """
     color: dict[str, int] = {}
-
-    def walk(identity: str) -> None:
-        state = color.get(identity, 0)
-        if state == 1:
-            raise Refusal(INVALID_ARGUMENT, "Provenance records contain a cycle.")
-        if state == 2:
-            return
-        color[identity] = 1
-        node = nodes.get(identity)
-        if node is not None:
-            for item in node["inputs"]:
-                walk(item)
-        color[identity] = 2
-
-    for identity in nodes:
-        walk(identity)
+    for start in nodes:
+        if color.get(start, 0) != 0:
+            continue
+        color[start] = 1
+        stack: list[tuple[str, Any]] = [(start, iter(nodes[start]["inputs"]))]
+        while stack:
+            identity, children = stack[-1]
+            try:
+                child = next(children)
+            except StopIteration:
+                color[identity] = 2
+                stack.pop()
+                continue
+            node = nodes.get(child)
+            if node is None:
+                continue
+            state = color.get(child, 0)
+            if state == 1:
+                raise Refusal(INVALID_ARGUMENT, "Provenance records contain a cycle.")
+            if state == 0:
+                color[child] = 1
+                stack.append((child, iter(node["inputs"])))

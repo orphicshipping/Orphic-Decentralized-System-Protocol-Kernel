@@ -51,3 +51,21 @@ class ProvenanceGraphTest(OdspTest):
         with self.assertRaises(Refusal) as caught:
             graph_from_records(records)
         self.assertEqual(caught.exception.message, "Provenance records contain a cycle.")
+
+    def test_a_chain_about_3000_deep_is_a_refusal_when_it_cycles(self) -> None:
+        count = 3000
+        identities = [_digest(f"n{index}") for index in range(count)]
+        self.assertEqual(len(set(identities)), count)
+        cycle = [
+            {"identity": identities[index], "kind": "result", "inputs": [identities[(index + 1) % count]]}
+            for index in range(count)
+        ]
+        with self.assertRaises(Refusal) as caught:
+            graph_from_records(cycle)
+        self.assertEqual(caught.exception.message, "Provenance records contain a cycle.")
+        chain = [{"identity": identities[0], "kind": "observation", "inputs": []}]
+        chain.extend(
+            {"identity": identities[index], "kind": "result", "inputs": [identities[index - 1]]}
+            for index in range(1, count)
+        )
+        self.assertEqual(len(graph_from_records(chain)), count)
