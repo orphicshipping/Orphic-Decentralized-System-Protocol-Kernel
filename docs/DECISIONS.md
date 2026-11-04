@@ -142,7 +142,7 @@ Reversibility: a later wheel can clear the HOOMD block without changing the refe
 
 ## D15. The GSC local-frame revision is not in the mirror
 
-Decision: the RS worker pin remains `056dd42cce3131d772273aa41ad232e79ac3e729` in `giasonpooni/Geospatial-Systems-Compiler`, `tools/ciw-rs`. That is the NDVI worker, not the local-frame worker. `docs/GIS_RS_EXECUTION.md` tells the operator to pass `--gsc-revision FULL_PINNED_COMMIT`. No concrete local-frame SHA is in the mirror. Read-only lookups returned `remote: Repository not found` for `atomtrapping/Notations-Metrology-Adapter` at `f863bdd69d49224e0cdc871943bbb052e5b0a975`, for `giasonpooni/Geospatial-Systems-Compiler`, for `orphicsystems/Geospatial-Systems-Compiler`, and for `orphicsystems/Orphic-Decentralized-System-Pilot`.
+Decision: the RS worker pin is `056dd42cce3131d772273aa41ad232e79ac3e729` in `orphicsystems/Notations-FrameMapper-RunTime`, `tools/ciw-rs`. That checkout is the NDVI worker. `docs/GIS_RS_EXECUTION.md` tells the operator to pass `--gsc-revision FULL_PINNED_COMMIT`. No concrete local-frame SHA is in the mirror. `pins.json` records the renamed repositories `orphicsystems/Notations-Metrology-Adapter` at `f863bdd69d49224e0cdc871943bbb052e5b0a975`, `orphicsystems/Notations-FrameMapper-RunTime` at `056dd42cce3131d772273aa41ad232e79ac3e729` (`tools/ciw-rs`), and `orphicsystems/Notations-Sensitivity-Testbed` at `d910f5a1d7f6dd5f2dd87dfca66990f714f97b18`.
 
 Alternatives: copy the RS SHA into the local-frame field; or invent a revision.
 

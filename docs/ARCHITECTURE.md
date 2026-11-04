@@ -117,18 +117,21 @@ The evidence root and the launch policy stay outside the model. `deploy/example-
 
 | Phase | Status |
 |---|---|
-| 0 Reference freeze | PARTIAL. Inventory is in `docs/PHASE0_REFERENCE_FREEZE.md`. Pilot SHA is BLOCKED (no read access). |
+| 0 Reference freeze | PARTIAL. Inventory is in `docs/PHASE0_REFERENCE_FREEZE.md`. `pins.json` `pilot_commit` is `34361b982537e1d9b9cbf7aad5ed9b99cff3887f` (`odsp-pilot-extract`). The GSC local-frame commit remains an owner input. |
 | 1 Kernel and facade | Geographic capture inspect, cross-principal admit, isolated covariance run, retain. An intent audit is written before spawn and again before the result blob. |
 | 2 Closed MCP surface | Twelve model tools, newline-delimited JSON-RPC at protocol `2025-06-18`, and the reference client. `plan_admit` is operator-only (`odsp.operator admit`) and is not listed. Admission separation is PARTIAL: the loader rejects a policy that mixes `plan.admit` with model grants, and the creating principal cannot admit, but a same-uid process that can read the operator policy can still admit. |
-| 3 Geographic core | PARTIAL. One GNSS slice runs inspect, plan, operator admit, isolated reproject or reconcile, retain, and a held review. Pilot file reconciliation is BLOCKED (no read access). Physical extensions, molecular work, and Phase 4 are not started. |
-| 4 Operator durability | Not started. No checkpoint/restore and no separate operator view beyond the journal CLI. |
+| 3 Geographic core | PARTIAL. One GNSS slice runs inspect, plan, operator admit, isolated reproject or reconcile, retain, and a held review. Pilot reconciliation uses `pilot_commit` above. Physical and molecular ports are local instruments. |
+| 4 Operator durability | Local checkpoint and recovery are in place. `tests/test_operator_durability.py` restores a checkpoint to the same digest and chain and holds a dead owner in `recovery_hold`. `tests/test_mutation_checks.py` covers recovery release, abandon, and refusal of a release that is not held. The panel is a read-only view. Hosted failover is not provisioned. |
 
 ## Owner decisions and steps
 
-1. Grant read access to `orphicsystems/Orphic-Decentralized-Systems-Protocol` and tag the revision to extract. Reconcile pins after that. Do not treat `scale_half` as a pilot calibration.
-2. Keep `plan.admit` on a principal that does not create the plans, and keep that grant alone in the operator policy. The sample split is `model.survey` (MCP) and `operator.admit` (`odsp.operator admit`). The code refuses self-admission and refuses a policy that mixes `plan.admit` with any model grant. PARTIAL: a same-uid shell that can read `deploy/example-operator-policy.json` can still admit. This is not a uid separation.
-3. Approve a Cloudflare Access (or equivalent) subject-to-policy map before any stream is wired. Leave the stub unwired until then.
-4. Seccomp for the companion is BLOCKED until there is a reviewed syscall allowlist for this CPython build. The companion already uses a minimal read-only root rather than all of `/usr`.
-5. FLAGGED pin: `physical.covariance_propagate` is `1.0.1`. Propagation is unchanged. The pin now covers `canonical.py`, which the companion copies into the sandbox. It is still an internal pin, not a pilot calibration.
-6. Choose the production evidence root and launch policy outside this repository. A plan allows 8 attempt keys. A live claim owner is never taken over. A claim with no recorded owner is eligible only after the wall-clock ceiling in `CLAIM_TTL_SECONDS` (currently 90).
-7. Phases 3 and 4 remain. Do not deploy this service and do not provision paid infrastructure for it.
+1. CI is blocked on the owner. GitHub Actions fails with `startup_failure` at the account. `.woodpecker.yml` is the self-hosted path and stays idle until the owner runs a Woodpecker server and a GitHub OAuth app (`WOODPECKER_GITHUB_CLIENT`, `WOODPECKER_GITHUB_SECRET`).
+2. The operator uid on this host is root. Keep `plan.admit` on a principal that does not create the plans. The sample split is `model.survey` (MCP) and `operator.admit` (`odsp.operator admit`). Self-admission is refused, and a policy that mixes `plan.admit` with a model grant is refused. PARTIAL: a same-uid shell that can read `deploy/example-operator-policy.json` can still admit.
+3. Seccomp for the companion is BLOCKED until there is a reviewed syscall allowlist for this CPython build.
+4. The GSC local-frame commit is an owner input. `orphicsystems/Notations-FrameMapper-RunTime` at `056dd42cce3131d772273aa41ad232e79ac3e729` supplies `tools/ciw-rs` only.
+5. GaugeLink live OPC UA / SensorThings stays BLOCKED pending a named, authorized device.
+6. PlanetScale and hosted failover stay SPECIFIED. Nothing is provisioned.
+7. The Postgres coordinator test stays skipped until `ODSP_POSTGRES_DSN` is set. The DSN stays out of the source tree.
+8. C5 stays BLOCKED on the named device and on physical clocks, ARM/SBC, production transport, and native SP1. C6 stays BLOCKED on a prior-art comparison and a decision-accuracy benchmark; the projection is example data and writes no decision. C7 stays BLOCKED on a hosted panel and Cloudflare Access. The panel does not clear a hold.
+9. HOOMD 7.2.0 is BLOCKED. PyPI reports `No matching distribution found for hoomd==7.2.0 (from versions: none)`.
+10. Choose the production evidence root and launch policy outside this repository. A plan allows 8 attempt keys. A live claim owner is never taken over. A claim with no recorded owner is eligible only after `CLAIM_TTL_SECONDS` (currently 90). Do not deploy this service and do not provision paid infrastructure for it.
