@@ -43,6 +43,10 @@ CREATE TABLE IF NOT EXISTS leases (
     token INTEGER NOT NULL,
     holder TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS exclusives (
+    name TEXT PRIMARY KEY,
+    holder TEXT NOT NULL
+);
 """
 
 

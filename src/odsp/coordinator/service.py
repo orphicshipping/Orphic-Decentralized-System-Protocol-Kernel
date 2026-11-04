@@ -221,7 +221,8 @@ class Coordinator:
             "leases": rows("SELECT name, token, holder FROM leases ORDER BY name"),
             "handoffs": rows("SELECT grant_id, artifact, receipt FROM handoffs ORDER BY grant_id"),
         }
-        snapshot["digest"] = _digest({key: snapshot[key] for key in ("jobs", "chain", "outbox", "leases", "handoffs")})
+        snapshot["exclusives"] = rows("SELECT name, holder FROM exclusives ORDER BY name")
+        snapshot["digest"] = _digest({key: snapshot[key] for key in ("jobs", "chain", "outbox", "leases", "handoffs", "exclusives")})
         snapshot["chain_head"] = self.verify_chain()
         return snapshot
 
@@ -249,6 +250,14 @@ class Coordinator:
             self.backend.execute(
                 "INSERT INTO handoffs (grant_id, artifact, receipt) VALUES (?, ?, ?)",
                 (grant_id, artifact, receipt),
+            )
+        exclusives = snapshot.get("exclusives")
+        if exclusives is None:
+            raise ValueError("checkpoint is missing exclusives")
+        for name, holder in exclusives:
+            self.backend.execute(
+                "INSERT INTO exclusives (name, holder) VALUES (?, ?)",
+                (name, holder),
             )
         self.backend.commit()
         if self.verify_chain() != snapshot["chain_head"]:
@@ -315,3 +324,73 @@ class Coordinator:
         self._append({"step": "outbox", "key": idempotency_key})
         self.backend.commit()
         return {**body, "replayed": False, "authorizes_execution": False}
+
+    def hold_exclusive(self, name: str) -> dict[str, Any]:
+        """Hold one named resource. A second holder is refused and does not run the job.
+
+        Adapted from the pilot exclusive lease: the name is an identifier, the
+        hold is durable, and a busy resource is exclusive_resource_busy. The
+        hold does not authorize execution.
+        """
+        if not isinstance(name, str) or not name.isidentifier():
+            raise ValueError("exclusive resource name is not usable")
+        self.backend.begin_immediate()
+        cursor = self.backend.execute("SELECT holder FROM exclusives WHERE name = ?", (name,))
+        if cursor.fetchone() is not None:
+            self.backend.rollback()
+            return _refused("exclusive_resource_busy")
+        try:
+            self.backend.execute(
+                "INSERT INTO exclusives (name, holder) VALUES (?, ?)",
+                (name, "coordinator"),
+            )
+        except Exception as exc:
+            if not _integrity(exc):
+                raise
+            self.backend.rollback()
+            return _refused("exclusive_resource_busy")
+        self._append({"step": "exclusive", "name": name})
+        self.backend.commit()
+        return {"name": name, "held": True, "holder": "coordinator", "authorizes_execution": False}
+
+    def recover_lost(self, idempotency_key: str) -> dict[str, Any]:
+        """Record a worker that died after intent and before a receipt.
+
+        The pilot marks a running record whose lease is free as worker_lost and
+        does not re-execute it. Published jobs here are already running and
+        carry a receipt, so only an intent row is a lost worker. A finished job
+        stays as published. This method does not call submit or resume.
+        """
+        self.backend.begin_immediate()
+        cursor = self.backend.execute(
+            "SELECT status, body FROM jobs WHERE idempotency_key = ?",
+            (idempotency_key,),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            self.backend.rollback()
+            return _refused("unknown_job")
+        status = row[0]
+        body = loads(row[1])
+        if status != "intent" or body is None or body.get("status") != "intent":
+            self.backend.rollback()
+            return _refused("not_a_lost_intent")
+        failed = {
+            "schema": "odsp.coordinator-intent.v1",
+            "operation": body.get("operation"),
+            "request_digest": body.get("request_digest"),
+            "status": "failed",
+            "error": "worker_lost",
+            "executions": body.get("executions", 1),
+            "authorizes_execution": False,
+        }
+        updated = self.backend.execute(
+            "UPDATE jobs SET status = ?, body = ? WHERE idempotency_key = ? AND status = ?",
+            ("failed", _canonical(failed).decode("ascii"), idempotency_key, "intent"),
+        )
+        if updated.rowcount != 1:
+            self.backend.rollback()
+            return _refused("not_a_lost_intent")
+        self._append({"step": "worker_lost", "key": idempotency_key})
+        self.backend.commit()
+        return {**failed, "replayed": False}
