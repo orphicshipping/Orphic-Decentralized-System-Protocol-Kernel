@@ -11,10 +11,7 @@ from odsp.store import Store
 
 
 def stage_rows(store: Store) -> list[dict[str, Any]]:
-    rows = store._db.execute(
-        "SELECT identity, stage, entity_id, grant_name, actor, created_at FROM stages ORDER BY created_at, identity"
-    ).fetchall()
-    return [dict(row) for row in rows]
+    return store.list_stages()
 
 
 def views(store: Store) -> dict[str, Any]:

@@ -635,6 +635,21 @@ class Store:
         with self._cv:
             self._cv.wait(timeout=timeout)
 
+    def list_reviews(self) -> list[dict[str, Any]]:
+        rows = self._db.execute(
+            "SELECT review_id, status, subject_digest FROM reviews ORDER BY review_id"
+        ).fetchall()
+        return [
+            {"review_id": row["review_id"], "status": row["status"], "subject_digest": row["subject_digest"]}
+            for row in rows
+        ]
+
+    def list_stages(self) -> list[dict[str, Any]]:
+        rows = self._db.execute(
+            "SELECT identity, stage, entity_id, grant_name, actor, created_at FROM stages ORDER BY created_at, identity"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     def put_review(self, *, review_id: str, principal_id: str, subject_digest: str, note: str) -> dict[str, Any]:
         created_at = _now()
         with self._lock:

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import sys
 from pathlib import Path
@@ -151,16 +152,28 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write("\n")
             return 0
         if args.command == "review-view":
-            rows = store._db.execute("SELECT review_id, status, subject_digest FROM reviews").fetchall()
+            rows = store.list_reviews()
             lines = [
                 "<!DOCTYPE html><html><head><title>ODSP reviews</title></head><body>",
                 "<h1>Held reviews</h1><p>Resolution is the operator CLI only.</p><ul>",
             ]
             for row in rows:
-                lines.append(f"<li>{row['review_id']} {row['status']} {row['subject_digest']}</li>")
+                lines.append(
+                    "<li>{review} {status} {subject}</li>".format(
+                        review=html.escape(str(row["review_id"]), quote=True),
+                        status=html.escape(str(row["status"]), quote=True),
+                        subject=html.escape(str(row["subject_digest"]), quote=True),
+                    )
+                )
             lines.append("</ul><h2>Stage chain</h2><ul>")
             for stage in stage_rows(store):
-                lines.append(f"<li>{stage['entity_id']} {stage['stage']} {stage['identity']}</li>")
+                lines.append(
+                    "<li>{entity} {name} {identity}</li>".format(
+                        entity=html.escape(str(stage["entity_id"]), quote=True),
+                        name=html.escape(str(stage["stage"]), quote=True),
+                        identity=html.escape(str(stage["identity"]), quote=True),
+                    )
+                )
             lines.append("</ul></body></html>")
             Path(args.output).write_text("".join(lines), encoding="utf-8")
             json.dump({"reviews": len(rows)}, sys.stdout)

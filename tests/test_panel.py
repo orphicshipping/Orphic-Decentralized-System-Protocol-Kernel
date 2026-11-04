@@ -45,3 +45,30 @@ class PanelTest(OdspTest):
         text = html.read_text(encoding="utf-8")
         self.assertIn("Stage chain", text)
         self.assertNotIn("<form", text)
+
+    def test_review_view_escapes_markup_without_private_store_access(self) -> None:
+        world = self.world(grants=["capabilities.list"])
+        world.store.put_review(
+            review_id="rev<1>&2",
+            principal_id="model.survey",
+            subject_digest="sha256:" + "ab" * 32,
+            note="held",
+        )
+        world.store.retain_stage(
+            "evidence",
+            "ent<&>",
+            {"schema": "odsp.geographic_capture.v1", "record_type": "evidence"},
+            actor="operator.local",
+            grants=frozenset({"stage.evidence"}),
+        )
+        html = world.root / "reviews.html"
+        self.assertEqual(
+            main(["review-view", "--policy", str(world.policy_path), "--evidence-root", str(world.store.root), "--output", str(html)]),
+            0,
+        )
+        text = html.read_text(encoding="utf-8")
+        self.assertIn("rev&lt;1&gt;&amp;2", text)
+        self.assertIn("ent&lt;&amp;&gt;", text)
+        self.assertNotIn("rev<1>", text)
+        self.assertNotIn("ent<&>", text)
+        self.assertNotIn("store._db", text)
