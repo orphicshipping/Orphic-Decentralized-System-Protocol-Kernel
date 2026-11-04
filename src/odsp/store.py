@@ -407,6 +407,7 @@ class Store:
         capture_type: str | None,
         bound_principal: str | None,
         retained_by: str,
+        audit_principal: str | None = None,
     ) -> dict[str, Any]:
         self._publish_blob(self.hex_digest(digest), body)
         retained_at = _now()
@@ -417,8 +418,27 @@ class Store:
             "retained_by": retained_by,
             "retained_at": retained_at,
         }
-        with self._lock:
-            row = self._db.execute("SELECT digest, retained_at, retained_by, kind FROM artifacts WHERE digest = ?", (digest,)).fetchone()
+
+        receipt_touched = False
+        prior_receipt: bytes | None = None
+
+        def restore_receipt() -> None:
+            if not receipt_touched:
+                return
+            path = self.receipt_path(digest)
+            if prior_receipt is None:
+                path.unlink(missing_ok=True)
+                self._sync_directory(path.parent)
+            else:
+                self._replace_receipt_bytes(path, prior_receipt)
+
+        def change() -> dict[str, Any]:
+            nonlocal receipt_touched, prior_receipt
+            row = self._db.execute(
+                "SELECT digest, retained_at, retained_by, kind FROM artifacts WHERE digest = ?",
+                (digest,),
+            ).fetchone()
+            stored = dict(receipt)
             if row is None:
                 self._db.execute(
                     """
@@ -427,26 +447,60 @@ class Store:
                     """,
                     (digest, kind, schema, capture_type, bound_principal, retained_by, retained_at, len(body)),
                 )
-                self._write_receipt(digest, receipt)
-                self._db.commit()
+                path = self.receipt_path(digest)
+                if path.is_symlink():
+                    raise Refusal(STORE_UNSAFE, "A stored receipt is a symlink.")
+                prior_receipt = path.read_bytes() if path.exists() else None
+                receipt_touched = True
+                self._write_receipt(digest, stored)
             else:
-                receipt["retained_at"] = row["retained_at"]
-                receipt["retained_by"] = row["retained_by"]
-                receipt["kind"] = row["kind"]
-        return {"digest": digest, "kind": kind, "receipt": receipt}
+                stored["retained_at"] = row["retained_at"]
+                stored["retained_by"] = row["retained_by"]
+                stored["kind"] = row["kind"]
+            return {"digest": digest, "kind": kind, "receipt": stored}
+
+        if audit_principal is None:
+            with self._lock:
+                self._db.execute("BEGIN IMMEDIATE")
+                try:
+                    result = change()
+                    self._db.commit()
+                except Exception:
+                    try:
+                        restore_receipt()
+                    finally:
+                        self._db.rollback()
+                    raise
+            return result
+        return self._commit_with_audit(
+            change,
+            principal_id=audit_principal,
+            kind="retain",
+            tool="operator.retain",
+            code=None,
+            subject_digest=digest,
+            detail_of=lambda _receipt: {"kind": kind, "phase": "before_retain"},
+            on_rollback=restore_receipt,
+        )
 
     def _write_receipt(self, digest: str, receipt: dict[str, Any]) -> None:
-        path = self.receipt_path(digest)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists():
-            return
-        data = canonical_bytes(receipt)
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o444)
+        # Called only for a newly inserted artifact under the writer lock. A
+        # receipt left by an interrupted old retain is not authoritative.
+        self._replace_receipt_bytes(self.receipt_path(digest), canonical_bytes(receipt))
+
+    def _replace_receipt_bytes(self, path: Path, data: bytes) -> None:
+        temporary = path.with_name(path.name + "." + secrets.token_hex(8) + ".partial")
         try:
-            _write_all(fd, data)
-            os.fsync(fd)
+            fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o444)
+            try:
+                _write_all(fd, data)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(temporary, path)
+            self._sync_directory(path.parent)
         finally:
-            os.close(fd)
+            temporary.unlink(missing_ok=True)
 
     def read_blob(self, digest: str) -> bytes:
         path = self.blob_path(digest)
@@ -798,6 +852,7 @@ class Store:
         code: str | None,
         subject_digest: str | None,
         detail_of: Any,
+        on_rollback: Any = None,
     ) -> Any:
         """Run a state change and its audit event in one transaction.
 
@@ -809,10 +864,14 @@ class Store:
             offset: int | None = None
             prior_anchor: bytes | None = None
             started_audit = False
+            journal_existed = False
             try:
+                journal_existed = self.jsonl_path.exists()
+                prior_anchor = self._anchor_bytes()
+                offset = self.jsonl_path.stat().st_size if journal_existed else 0
                 result = change()
                 started_audit = True
-                offset, prior_anchor = self._record_audit(
+                self._record_audit(
                     principal_id=principal_id,
                     kind=kind,
                     tool=tool,
@@ -823,10 +882,15 @@ class Store:
                 self._commit_audit()
                 return result
             except Exception as exc:
-                self._db.rollback()
-                if offset is not None:
-                    self._truncate_jsonl(offset)
-                    self._restore_anchor(prior_anchor)
+                try:
+                    try:
+                        if offset is not None:
+                            self._restore_journal(offset, prior_anchor, journal_existed)
+                    finally:
+                        if on_rollback is not None:
+                            on_rollback()
+                finally:
+                    self._db.rollback()
                 if is_sqlite_busy(exc):
                     raise
                 if started_audit:
@@ -840,19 +904,24 @@ class Store:
             offset: int | None = None
             prior_anchor: bytes | None = None
             started_audit = False
+            journal_existed = False
             try:
+                journal_existed = self.jsonl_path.exists()
+                prior_anchor = self._anchor_bytes()
+                offset = self.jsonl_path.stat().st_size if journal_existed else 0
                 result = change()
                 audit = audit_of(result) if audit_of is not None else None
                 if audit is not None:
                     started_audit = True
-                    offset, prior_anchor = self._record_audit(**audit)
+                    self._record_audit(**audit)
                 self._commit_audit()
                 return result
             except Exception as exc:
-                self._db.rollback()
-                if offset is not None:
-                    self._truncate_jsonl(offset)
-                    self._restore_anchor(prior_anchor)
+                try:
+                    if offset is not None:
+                        self._restore_journal(offset, prior_anchor, journal_existed)
+                finally:
+                    self._db.rollback()
                 if is_sqlite_busy(exc):
                     raise
                 if started_audit:
@@ -869,28 +938,37 @@ class Store:
         subject_digest: str | None,
         detail: dict[str, Any],
     ) -> None:
-        offset: int | None = None
-        prior_anchor: bytes | None = None
-        with self._lock:
-            try:
-                self._db.execute("BEGIN IMMEDIATE")
-                offset, prior_anchor = self._record_audit(
-                    principal_id=principal_id,
-                    kind=kind,
-                    tool=tool,
-                    code=code,
-                    subject_digest=subject_digest,
-                    detail=detail,
-                )
-                self._commit_audit()
-            except Exception as exc:
-                self._db.rollback()
-                if offset is not None:
-                    self._truncate_jsonl(offset)
-                    self._restore_anchor(prior_anchor)
-                if is_sqlite_busy(exc):
-                    raise Refusal(STORE_BUSY, "The store is busy. Retry the request.", final=False) from exc
-                raise JournalError("audit journal write failed") from exc
+        try:
+            self._commit_with_audit(
+                lambda: None, principal_id=principal_id, kind=kind, tool=tool,
+                code=code, subject_digest=subject_digest, detail_of=lambda _: detail,
+            )
+        except JournalError:
+            raise
+        except Exception as exc:
+            if is_sqlite_busy(exc):
+                raise Refusal(STORE_BUSY, "The store is busy. Retry the request.", final=False) from exc
+            raise JournalError("audit journal write failed") from exc
+
+    def _restore_journal(self, offset: int, prior_anchor: bytes | None, existed: bool) -> None:
+        """Compensate every append while still holding the database writer lock."""
+        try:
+            if existed:
+                self._truncate_jsonl(offset)
+            elif self.jsonl_path.exists():
+                self.jsonl_path.unlink()
+                self._sync_directory(self.jsonl_path.parent)
+        finally:
+            self._restore_anchor(prior_anchor)
+            self._sync_directory(self.anchor_path.parent)
+
+    @staticmethod
+    def _sync_directory(path: Path) -> None:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     def _record_audit(
         self,
