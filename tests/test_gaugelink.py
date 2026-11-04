@@ -34,3 +34,8 @@ class GaugeLinkTest(OdspTest):
         self.assertEqual(replayed[0]["actuation"], "not_permitted")
         self.assertIn("OPC UA", LIVE_BLOCKED)
         self.assertIn("authorized device", simulated["live"])
+        refused = replay_journal(b'{"schema":"odsp.gaugelink-journal.v1","samples":[{"value": NaN}]}')
+        self.assertEqual(refused["status"], "refused")
+        self.assertEqual(refused["code"], "invalid_argument")
+        self.assertFalse(refused["authorizes_execution"])
+        self.assertEqual(refused["samples"], [])

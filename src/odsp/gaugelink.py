@@ -40,11 +40,30 @@ def reading(device_id: str, calibration_ref: str, unit: str, clock: str, uncerta
     return record
 
 
-def replay_journal(raw: bytes) -> list[dict[str, Any]]:
-    document = json.loads(raw.decode("utf-8"))
-    if document.get("schema") != "odsp.gaugelink-journal.v1":
-        raise ValueError("unsupported journal")
-    return [reading(**sample) for sample in document["samples"]]
+def _refused(message: str) -> dict[str, Any]:
+    return {
+        "status": "refused",
+        "code": "invalid_argument",
+        "message": message,
+        "authorizes_execution": False,
+        "samples": [],
+    }
+
+
+def replay_journal(raw: bytes) -> list[dict[str, Any]] | dict[str, Any]:
+    try:
+        document = json.loads(raw.decode("utf-8"), parse_constant=lambda token: (_ for _ in ()).throw(ValueError(token)))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return _refused("Journal is not JSON without non-finite numbers.")
+    if not isinstance(document, dict) or document.get("schema") != "odsp.gaugelink-journal.v1":
+        return _refused("unsupported journal")
+    samples = document.get("samples")
+    if not isinstance(samples, list):
+        return _refused("Journal samples are not a list.")
+    try:
+        return [reading(**sample) for sample in samples]
+    except (TypeError, ValueError) as exc:
+        return _refused(str(exc))
 
 
 def simulate(device_id: str, calibration_ref: str, unit: str, clock: str, uncertainty: float, seed: int) -> dict[str, Any]:
