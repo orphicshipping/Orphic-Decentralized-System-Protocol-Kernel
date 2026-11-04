@@ -220,6 +220,7 @@ class EndToEndTest(OdspTest):
 
     def test_operator_cli_retains_and_lists_audit(self) -> None:
         world = self.world(grants=list(MODEL_GRANTS))
+        operator = self.world("operator.retain", grants=["operator.retain"], store=world.store, root=world.root)
         payload = world.root / "capture.json"
         payload.write_text(json.dumps(CAPTURE), encoding="utf-8")
         env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(REPO / "src")}
@@ -230,7 +231,7 @@ class EndToEndTest(OdspTest):
                 "odsp.operator",
                 "retain",
                 "--policy",
-                str(world.policy_path),
+                str(operator.policy_path),
                 "--evidence-root",
                 str(world.store.root),
                 "--payload",

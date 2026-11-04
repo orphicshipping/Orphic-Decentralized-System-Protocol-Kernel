@@ -4,9 +4,9 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 
 ## Counts
 
-- IMPLEMENTED-LOCAL: 9
+- IMPLEMENTED-LOCAL: 12
 - OUT-OF-SCOPE: 4
-- QUALIFIED: 6
+- QUALIFIED: 3
 - SPECIFIED: 7
 
 ## Families
@@ -18,7 +18,7 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 
 ### Geographic and remote sensing
 
-- `geo.crs_reproject` — QUALIFIED. Evidence: tests/test_geo.py Web Mercator vector at 6b10607. Pilot: `src/ciw/spatial_records.py`.
+- `geo.crs_reproject` — IMPLEMENTED-LOCAL. Evidence: tests/test_geo.py Web Mercator vector; CI startup_failure is an owner account block, so this is not a green-CI receipt. Pilot: `src/ciw/spatial_records.py`.
 - `geo.radiometry` — QUALIFIED. Evidence: tests/test_w3_ports.py Planck 9.924033330070701 at 7faa109. Pilot: `src/net_geomatics/radiometry.py`.
 - `geo.rs_worker` — IMPLEMENTED-LOCAL. Evidence: tests/test_external_pins.py synthetic window mean 6/13; COG byte IO not executed. Pilot: `src/ciw/rs_operations.py`.
 
@@ -46,9 +46,9 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 ### Materials and molecular
 
 - `materials.thermochemical_benchmark` — QUALIFIED. Evidence: tests/test_w5_ports.py materials-thermochemistry.json at 2ae73f1. Pilot: `src/ciw/thermochemical_benchmark.py`.
-- `materials.cantera_import` — QUALIFIED. Evidence: tests/fixtures/runtime-qualification.json cantera 3.2.0. Pilot: `src/ciw/native-interop-runtimes.json`.
-- `materials.julia_import` — QUALIFIED. Evidence: tests/fixtures/runtime-qualification.json julia 1.10.12. Pilot: `src/ciw/native-interop-runtimes.json`.
-- `materials.hoomd` — SPECIFIED. Evidence: tests/fixtures/runtime-qualification.json no matching distribution for hoomd==7.2.0. Pilot: `src/ciw/hoomd_contract.py`.
+- `materials.cantera_import` — IMPLEMENTED-LOCAL. Evidence: tests/test_runtime_qualification.py local import of cantera 3.2.0; no green CI receipt. Pilot: `src/ciw/native-interop-runtimes.json`.
+- `materials.julia_import` — IMPLEMENTED-LOCAL. Evidence: tests/test_runtime_qualification.py local julia version 1.10.12; no green CI receipt. Pilot: `src/ciw/native-interop-runtimes.json`.
+- `materials.hoomd` — SPECIFIED. Evidence: tests/fixtures/runtime-qualification.json Could not find a version that satisfies hoomd==7.2.0. Pilot: `src/ciw/hoomd_contract.py`.
 - `materials.polymer` — OUT-OF-SCOPE. Evidence: owner set Bespoke Polymer aside. Pilot: `none`.
 
 ### Mathematics, inference and optimization
@@ -64,5 +64,5 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 
 ### Firm operations
 
-- `firm.operator_decision` — IMPLEMENTED-LOCAL. Evidence: tests/test_stages.py operator-only decision. Pilot: `none`.
+- `firm.operator_decision` — IMPLEMENTED-LOCAL. Evidence: tests/test_stages.py operator.decision grant; a model policy cannot decide. Pilot: `none`.
 - `firm.procurement_link` — SPECIFIED. Evidence: docs/PROGRAM_CHARTER.md section 2.10. Pilot: `none`.

@@ -13,23 +13,66 @@ from tests.support import OdspTest
 _RECEIPT = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "runtime-qualification.json"
 
 
-class RuntimeQualificationTest(OdspTest):
-    def test_receipt_records_the_exact_hoomd_failure(self) -> None:
-        receipt = json.loads(_RECEIPT.read_text())
-        self.assertEqual(receipt["cantera"]["pin"], "3.2.0")
-        self.assertEqual(receipt["julia"]["pin"], "1.10.12")
-        self.assertIn("No matching distribution found for hoomd==7.2.0", receipt["hoomd"]["error"])
-        self.assertEqual(receipt["hoomd"]["status"], "BLOCKED")
+def observe() -> dict[str, object]:
+    """Record the runtimes that are actually present. Absence is BLOCKED."""
+    receipt: dict[str, object] = {
+        "schema": "odsp.runtime-qualification.v1",
+        "generated_by": "tests.test_runtime_qualification.observe",
+    }
+    try:
+        import cantera
 
-    def test_installed_cantera_and_julia_match_the_pins(self) -> None:
-        receipt = json.loads(_RECEIPT.read_text())
-        try:
-            import cantera
-        except ImportError:
-            cantera = None
-        if cantera is not None:
-            self.assertEqual(cantera.__version__, receipt["cantera"]["observed_version"])
-        julia = shutil.which("julia") or "/opt/julia-1.10.12/bin/julia"
-        if Path(julia).is_file():
-            version = subprocess.check_output([julia, "--version"], text=True).strip()
-            self.assertEqual(version, receipt["julia"]["observed_version"])
+        version = cantera.__version__
+        receipt["cantera"] = {
+            "pin": "3.2.0",
+            "command": "python3 -c 'import cantera; print(cantera.__version__)'",
+            "observed_version": version,
+            "status": "IMPLEMENTED-LOCAL" if version == "3.2.0" else "BLOCKED",
+        }
+    except ImportError as exc:
+        receipt["cantera"] = {"pin": "3.2.0", "status": "BLOCKED", "error": str(exc)}
+    julia = shutil.which("julia") or "/opt/julia-1.10.12/bin/julia"
+    if Path(julia).is_file():
+        version = subprocess.check_output([julia, "--version"], text=True).strip()
+        receipt["julia"] = {
+            "pin": "1.10.12",
+            "command": julia + " --version",
+            "observed_version": version,
+            "status": "IMPLEMENTED-LOCAL" if version == "julia version 1.10.12" else "BLOCKED",
+        }
+    else:
+        receipt["julia"] = {"pin": "1.10.12", "status": "BLOCKED", "error": "julia binary is absent"}
+    try:
+        import hoomd  # type: ignore
+    except ImportError:
+        receipt["hoomd"] = {"pin": "7.2.0", "status": "BLOCKED"}
+    else:
+        receipt["hoomd"] = {"pin": "7.2.0", "status": "UNEXPECTED", "observed_version": getattr(hoomd, "__version__", "")}
+    return receipt
+
+
+class RuntimeQualificationTest(OdspTest):
+    def test_cantera_and_julia_are_observed_or_explicitly_blocked(self) -> None:
+        live = observe()
+        stored = json.loads(_RECEIPT.read_text(encoding="utf-8"))
+        cantera = live["cantera"]
+        assert isinstance(cantera, dict)
+        if cantera["status"] == "BLOCKED":
+            self.skipTest("BLOCKED cantera==3.2.0 is not installed")
+        self.assertEqual(cantera["observed_version"], "3.2.0")
+        self.assertEqual(cantera["observed_version"], stored["cantera"]["observed_version"])
+        julia = live["julia"]
+        assert isinstance(julia, dict)
+        if julia["status"] == "BLOCKED":
+            self.skipTest("BLOCKED julia 1.10.12 is not installed")
+        self.assertEqual(julia["observed_version"], "julia version 1.10.12")
+        self.assertEqual(julia["observed_version"], stored["julia"]["observed_version"])
+
+    def test_hoomd_absence_is_an_explicit_block(self) -> None:
+        live = observe()
+        stored = json.loads(_RECEIPT.read_text(encoding="utf-8"))
+        self.assertEqual(live["hoomd"]["status"], "BLOCKED")
+        self.assertEqual(stored["hoomd"]["status"], "BLOCKED")
+        self.assertIn("hoomd==7.2.0", stored["hoomd"]["error"])
+        self.assertIn("from versions: none", stored["hoomd"]["error"])
+        self.assertEqual(stored["hoomd"]["command"], "python3 -m pip install --dry-run hoomd==7.2.0")

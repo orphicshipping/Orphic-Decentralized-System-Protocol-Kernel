@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from odsp.capability_map import load_families, summary_counts
 from tests.support import OdspTest
 
@@ -19,7 +21,9 @@ class CapabilityMapTest(OdspTest):
         self.assertEqual(by_id["software.generic_shell"], "OUT-OF-SCOPE")
         self.assertEqual(by_id["geo.rs_worker"], "IMPLEMENTED-LOCAL")
         self.assertIn("QUALIFIED", summary_counts())
+        qualification = (Path(__file__).resolve().parents[1] / "docs" / "QUALIFICATION.md").read_text(encoding="utf-8")
         for family in listed["families"]:
             for item in family["capabilities"]:
                 if item["status"] == "QUALIFIED":
+                    self.assertIn(item["id"], qualification)
                     self.assertTrue(item["evidence"])

@@ -26,8 +26,8 @@
       "capabilities": [
         {
           "id": "geo.crs_reproject",
-          "status": "QUALIFIED",
-          "evidence": "tests/test_geo.py Web Mercator vector at 6b10607",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_geo.py Web Mercator vector; CI startup_failure is an owner account block, so this is not a green-CI receipt",
           "pilot_source": "src/ciw/spatial_records.py"
         },
         {
@@ -134,20 +134,20 @@
         },
         {
           "id": "materials.cantera_import",
-          "status": "QUALIFIED",
-          "evidence": "tests/fixtures/runtime-qualification.json cantera 3.2.0",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_runtime_qualification.py local import of cantera 3.2.0; no green CI receipt",
           "pilot_source": "src/ciw/native-interop-runtimes.json"
         },
         {
           "id": "materials.julia_import",
-          "status": "QUALIFIED",
-          "evidence": "tests/fixtures/runtime-qualification.json julia 1.10.12",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_runtime_qualification.py local julia version 1.10.12; no green CI receipt",
           "pilot_source": "src/ciw/native-interop-runtimes.json"
         },
         {
           "id": "materials.hoomd",
           "status": "SPECIFIED",
-          "evidence": "tests/fixtures/runtime-qualification.json no matching distribution for hoomd==7.2.0",
+          "evidence": "tests/fixtures/runtime-qualification.json Could not find a version that satisfies hoomd==7.2.0",
           "pilot_source": "src/ciw/hoomd_contract.py"
         },
         {
@@ -207,7 +207,7 @@
         {
           "id": "firm.operator_decision",
           "status": "IMPLEMENTED-LOCAL",
-          "evidence": "tests/test_stages.py operator-only decision",
+          "evidence": "tests/test_stages.py operator.decision grant; a model policy cannot decide",
           "pilot_source": null
         },
         {

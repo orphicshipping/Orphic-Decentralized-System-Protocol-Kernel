@@ -17,4 +17,21 @@ Workstreams W1–W9 branch from `6b1060757418264df195bd458639c49395ef31df`. Rece
 |---|---|---|---|---|
 | Baseline main | `6b1060757418264df195bd458639c49395ef31df` | PR #2 and PR #3 merged | recorded | 2026-11-03T23:39:00Z |
 | W1–W9 unit suite | `7d2b8e29b4665e2d22959f53c34601b7815b1106` | `PYTHONPATH=src python3 -W error::ResourceWarning -m unittest discover -s tests -t .` | 86 tests, OK, 3.708s | 2026-11-04T00:43:40Z |
-| GitHub Actions | pending push of this branch | `.github/workflows/ci.yml` | observed after push; see the run URL in the completion report | 2026-11-04T00:43:40Z |
+| GitHub Actions | pending owner clearance | `.github/workflows/ci.yml` | startup_failure is an account block. The workflow installs pyproj 3.7.2 and psycopg2-binary==2.9.10. No green run is claimed. | 2026-11-04T01:12:00Z |
+| C1 stage chain | `5feb04d` | operator stage records | retained records require record_type and operator.decision | 2026-11-04 |
+| C2 capability map | `88b457d` | `capabilities_list` | ten families, status taken from the file | 2026-11-04 |
+| C3 coordinator | `892355c` | `tests/test_coordinator.py` | SQLite fencing, outbox resume, Postgres behind ODSP_POSTGRES_DSN | 2026-11-04 |
+| C4 intake | `38f5a4e` | `tests/test_intake.py` | canonical parse, freshness hold, drift quarantine | 2026-11-04 |
+| C5 GaugeLink | `75574c7` | `tests/test_gaugelink.py` | journal and simulator; live device BLOCKED | 2026-11-04 |
+| C6 projection | `ad2cc9c` | `tests/test_projection.py` | example material substitution stays held | 2026-11-04 |
+| C7 panel | `bd32ac0` | `tests/test_panel.py` | map, graph, timeline; reviews are not resolved | 2026-11-04 |
+
+## Qualified capabilities
+
+These rows cite a local numeric receipt. They are not a green GitHub Actions run.
+
+- `geo.radiometry` — Planck 10 µm / 300 K reference 9.924033330070701 in `tests/test_w3_ports.py`.
+- `materials.thermochemical_benchmark` — `tests/test_w5_ports.py` on `tests/fixtures/pilot/materials-thermochemistry.json`.
+- `math.covariance_propagation` — identity model in `tests/test_e2e.py`.
+
+`geo.crs_reproject`, `materials.cantera_import`, and `materials.julia_import` are IMPLEMENTED-LOCAL. The unit workflow installs the pyproj pin, and the imports were observed on this machine. There is no green CI receipt.
