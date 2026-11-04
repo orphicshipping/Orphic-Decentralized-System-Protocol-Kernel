@@ -22,10 +22,12 @@ from typing import Any
 from odsp.audit_chain import GENESIS, AuditChainError, link_event, verify_lines
 from odsp.canonical import canonical_bytes, sha256_digest
 from odsp.isolation import INSTRUMENT_TIMEOUT_SECONDS, PROBE_TIMEOUT_SECONDS
+from odsp.policy import Policy
 from odsp.records import validate_observation
 from odsp.refusals import (
     ATTEMPT_CONFLICT,
     ATTEMPT_LIMIT,
+    DECISION_FORBIDDEN,
     DIGEST_MISMATCH,
     INVALID_ARGUMENT,
     MISSING_GRANT,
@@ -252,19 +254,25 @@ class Store:
         *,
         actor: str,
         grants: frozenset[str] | set[str],
+        policy: Policy | None = None,
         cited_results: list[str] | None = None,
         cited_verifications: list[str] | None = None,
     ) -> dict[str, Any]:
+        effective = grants
+        if stage == "decision":
+            if not isinstance(policy, Policy) or actor != policy.principal_id or not policy.has("operator.decision"):
+                raise Refusal(DECISION_FORBIDDEN, "A decision is written by a loaded operator policy.")
+            effective = policy.grants
         prepared = prepare_stage(
             stage,
             entity_id,
             body,
             actor=actor,
-            grants=grants,
+            grants=effective,
             cited_results=cited_results,
             cited_verifications=cited_verifications,
         )
-        if prepared["grant"] not in grants:
+        if prepared["grant"] not in effective:
             raise Refusal(MISSING_GRANT, "The authenticated principal does not hold that stage grant.")
         if stage == "decision":
             for digest in [*prepared["cited_results"], *prepared["cited_verifications"]]:

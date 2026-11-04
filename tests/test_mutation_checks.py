@@ -259,3 +259,92 @@ class MutationCheckTest(OdspTest):
         with self.assertRaises(sqlite3.OperationalError):
             second.begin_immediate()
         first.rollback()
+
+    def test_checkpoint_and_decide_use_the_loaded_operator_policy(self) -> None:
+        import json
+
+        from odsp.policy import load_policy
+
+        model = self.world(grants=["capabilities.list"])
+        model.store.retain_observation(CAPTURE, operator_id="operator.local")
+        denied = main(
+            [
+                "checkpoint",
+                "--policy",
+                str(model.policy_path),
+                "--evidence-root",
+                str(model.store.root),
+                "--output",
+                str(model.root / "denied.tar"),
+            ]
+        )
+        self.assertEqual(denied, 2)
+        self.assertFalse((model.root / "denied.tar").exists())
+        operator = self.world(
+            "operator.duty",
+            grants=["operator.checkpoint", "operator.decision", "stage.result", "stage.verification"],
+            store=model.store,
+            root=model.root,
+        )
+        accepted = main(
+            [
+                "checkpoint",
+                "--policy",
+                str(operator.policy_path),
+                "--evidence-root",
+                str(model.store.root),
+                "--output",
+                str(model.root / "kept.tar"),
+            ]
+        )
+        self.assertEqual(accepted, 0)
+        self.assertTrue((model.root / "kept.tar").is_file())
+        result = model.store.retain_stage(
+            "result",
+            "entity-1",
+            {"schema": "odsp.computation_result.v1", "record_type": "result", "value": 1},
+            actor="operator.duty",
+            grants={"stage.result", "stage.verification", "operator.decision"},
+        )
+        verification = model.store.retain_stage(
+            "verification",
+            "entity-1",
+            {"schema": "odsp.verification.v1", "record_type": "verification", "outcome": "held"},
+            actor="operator.duty",
+            grants={"stage.result", "stage.verification", "operator.decision"},
+        )
+        body = model.root / "decision.json"
+        body.write_text(json.dumps({"schema": "odsp.decision.v1", "record_type": "decision", "choice": "hold"}), encoding="utf-8")
+        forged = model.store.retain_stage
+        with self.assertRaises(Exception) as caught:
+            forged(
+                "decision",
+                "entity-1",
+                {"schema": "odsp.decision.v1", "record_type": "decision", "choice": "hold"},
+                actor="operator.duty",
+                grants={"operator.decision", "stage.result", "stage.verification"},
+                cited_results=[result["identity"]],
+                cited_verifications=[verification["identity"]],
+            )
+        self.assertEqual(getattr(caught.exception, "code", None), "decision_forbidden")
+        code = main(
+            [
+                "decide",
+                "--policy",
+                str(operator.policy_path),
+                "--evidence-root",
+                str(model.store.root),
+                "--entity-id",
+                "entity-1",
+                "--body",
+                str(body),
+                "--cited-result",
+                result["identity"],
+                "--cited-verification",
+                verification["identity"],
+            ]
+        )
+        self.assertEqual(code, 0)
+        policy = load_policy(operator.policy_path)
+        self.assertTrue(policy.has("operator.decision"))
+        self.assertTrue(any(row["stage"] == "decision" for row in model.store.list_stages()))

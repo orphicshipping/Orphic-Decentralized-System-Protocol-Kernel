@@ -74,6 +74,14 @@ def main(argv: list[str] | None = None) -> int:
     checkpoint.add_argument("--evidence-root", required=True)
     checkpoint.add_argument("--output", required=True)
 
+    decide = sub.add_parser("decide")
+    decide.add_argument("--policy", required=True)
+    decide.add_argument("--evidence-root", required=True)
+    decide.add_argument("--entity-id", required=True)
+    decide.add_argument("--body", required=True)
+    decide.add_argument("--cited-result", action="append", required=True)
+    decide.add_argument("--cited-verification", action="append", required=True)
+
     review_view = sub.add_parser("review-view")
     review_view.add_argument("--policy", required=True)
     review_view.add_argument("--evidence-root", required=True)
@@ -147,8 +155,27 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write("\n")
             return 0
         if args.command == "checkpoint":
+            if not policy.has("operator.checkpoint"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot write a checkpoint.")
             digest = store.write_checkpoint(Path(args.output))
             json.dump({"checkpoint_digest": digest}, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "decide":
+            if not policy.has("operator.decision"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot write a decision.")
+            payload = json.loads(Path(args.body).read_text(encoding="utf-8"))
+            receipt = store.retain_stage(
+                "decision",
+                args.entity_id,
+                payload,
+                actor=policy.principal_id,
+                grants=policy.grants,
+                policy=policy,
+                cited_results=list(args.cited_result),
+                cited_verifications=list(args.cited_verification),
+            )
+            json.dump({"identity": receipt["identity"], "stage": "decision"}, sys.stdout)
             sys.stdout.write("\n")
             return 0
         if args.command == "review-view":

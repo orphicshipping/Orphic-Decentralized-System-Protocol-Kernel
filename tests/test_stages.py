@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from odsp.policy import load_policy
 from odsp.refusals import DECISION_FORBIDDEN, MISSING_GRANT, STAGE_FORBIDDEN
 from tests.support import OdspTest
 
@@ -28,8 +29,8 @@ class StageChainTest(OdspTest):
                 "decision",
                 "entity-1",
                 {"schema": "odsp.decision.v1", "record_type": "decision", "choice": "hold"},
-                actor="model.survey",
-                grants=world.facade.policy.grants,
+                actor="operator.local",
+                grants=_OPERATOR,
                 cited_results=["sha256:" + "ab" * 32],
                 cited_verifications=["sha256:" + "cd" * 32],
             )
@@ -43,12 +44,20 @@ class StageChainTest(OdspTest):
             actor="operator.local",
             grants=_OPERATOR,
         )
+        operator = self.world(
+            "operator.duty",
+            grants=["operator.decision", "stage.evidence", "stage.result", "stage.verification"],
+            store=store,
+            root=world.root,
+        )
+        policy = load_policy(operator.policy_path)
         decision = store.retain_stage(
             "decision",
             "entity-1",
             {"schema": "odsp.decision.v1", "record_type": "decision", "choice": "hold"},
-            actor="operator.local",
-            grants=_OPERATOR,
+            actor=policy.principal_id,
+            grants=set(),
+            policy=policy,
             cited_results=[result["identity"]],
             cited_verifications=[verification["identity"]],
         )

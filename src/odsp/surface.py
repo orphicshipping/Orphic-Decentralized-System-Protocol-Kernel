@@ -29,6 +29,7 @@ OPERATOR_GRANTS = frozenset(
         "operator.review_resolve",
         "operator.decision",
         "operator.recover",
+        "operator.checkpoint",
         "stage.evidence",
         "stage.admit",
         "stage.representation",
