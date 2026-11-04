@@ -240,6 +240,10 @@ class Store:
                 minimum_grade TEXT NOT NULL,
                 activated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS release_closed (
+                digest TEXT PRIMARY KEY,
+                status TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS release_retrievals (
                 principal_id TEXT NOT NULL,
                 session_id TEXT NOT NULL,
@@ -1336,10 +1340,53 @@ class Store:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def clear_activation(self, scope: str) -> None:
-        with self._lock:
+    def clear_activation(self, scope: str, *, commit: bool = True) -> None:
+        def write() -> None:
             self._db.execute("DELETE FROM release_activation WHERE scope = ?", (scope,))
-            self._db.commit()
+
+        if not commit:
+            write()
+            return
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                write()
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+
+    def release_closed(self, digest: str) -> str | None:
+        with self._lock:
+            row = self._db.execute("SELECT status FROM release_closed WHERE digest = ?", (digest,)).fetchone()
+        return None if row is None else str(row["status"])
+
+    def mark_release_closed(self, digest: str, status: str, *, commit: bool = True) -> None:
+        def write() -> None:
+            self._db.execute(
+                "INSERT INTO release_closed (digest, status) VALUES (?, ?) ON CONFLICT(digest) DO UPDATE SET status = excluded.status",
+                (digest, status),
+            )
+
+        if not commit:
+            write()
+            return
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                write()
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+
+    def stale_session_for_principal(self, principal_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM release_sessions WHERE principal_id = ? AND status = 'stale' ORDER BY rowid LIMIT 1",
+                (principal_id,),
+            ).fetchone()
+        return None if row is None else dict(row)
 
     def record_release_retrieval(self, *, principal_id: str, session_id: str, digest: str) -> None:
         with self._lock:
@@ -1375,13 +1422,24 @@ class Store:
             )
             self._db.commit()
 
-    def mark_release_sessions_stale(self, digest: str, successor: str | None) -> None:
-        with self._lock:
+    def mark_release_sessions_stale(self, digest: str, successor: str | None, *, commit: bool = True) -> None:
+        def write() -> None:
             self._db.execute(
                 "UPDATE release_sessions SET status = 'stale', successor = ? WHERE digest = ? AND status = 'active'",
                 (successor, digest),
             )
-            self._db.commit()
+
+        if not commit:
+            write()
+            return
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                write()
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
 
     def retrieval_holders(self, digests: set[str]) -> list[dict[str, str]]:
         if not digests:
@@ -1406,8 +1464,9 @@ class Store:
         digest: str,
         successor: str | None,
         kind: str,
+        commit: bool = True,
     ) -> None:
-        with self._lock:
+        def write() -> None:
             self._db.execute(
                 """
                 INSERT INTO release_notices
@@ -1416,7 +1475,18 @@ class Store:
                 """,
                 (principal_id, session_id, digest, successor, kind, _now()),
             )
-            self._db.commit()
+
+        if not commit:
+            write()
+            return
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                write()
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
 
     def release_notices(self) -> list[dict[str, Any]]:
         with self._lock:

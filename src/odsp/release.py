@@ -259,6 +259,8 @@ def activate(store: Store, *, scope: str, digest: str, minimum_grade: str, actor
     current = store.active_release(scope)
     if current is not None and current["digest"] != digest:
         raise Refusal(RELEASE_ACTIVE, "An active release is replaced only by supersede.")
+    if store.release_closed(digest) in {"recalled", "superseded"}:
+        raise Refusal(RELEASE_ACTIVE, "A recalled or superseded release cannot be activated.")
 
     def change() -> dict[str, Any]:
         activated_at = store.activate_release(scope=scope, digest=digest, minimum_grade=minimum_grade, commit=False)
@@ -296,24 +298,45 @@ def _verification_covers_release(store: Store, evidence_digest: str, release_dig
 
 
 def affected_digests(manifest: dict[str, Any], release_digest: str) -> set[str]:
-    """Release digest plus member digests the provenance graph connects to it."""
-    members = [member["digest"] for member in manifest["members"]]
-    records = [
-        {
-            "identity": member["digest"],
-            "kind": "observation" if member["role"] == "evidence" else "result",
-            "inputs": [],
-        }
-        for member in manifest["members"]
-    ]
-    records.append({"identity": release_digest, "kind": "decision", "inputs": members})
+    """Release digest plus digests the members' lineage connects to it.
+
+    Result and verification members feed the decision. Evidence is included
+    only when lineage names it as an input of one of those members.
+    """
+    members = list(manifest["members"])
+    inputs_of: dict[str, list[str]] = {}
+    for item in manifest.get("lineage") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("identity"), str):
+            continue
+        raw_inputs = item.get("inputs") or []
+        if isinstance(raw_inputs, list):
+            inputs_of[item["identity"]] = [value for value in raw_inputs if isinstance(value, str)]
+    records: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for member in members:
+        identity = member["digest"]
+        kind = "observation" if member["role"] == "evidence" else "result"
+        records.append({"identity": identity, "kind": kind, "inputs": inputs_of.get(identity, [])})
+        seen.add(identity)
+    for identity, raw_inputs in inputs_of.items():
+        if identity not in seen:
+            records.append({"identity": identity, "kind": "transform", "inputs": raw_inputs})
+            seen.add(identity)
+        for upstream in raw_inputs:
+            if upstream not in seen:
+                records.append({"identity": upstream, "kind": "observation", "inputs": []})
+                seen.add(upstream)
+    direct = [member["digest"] for member in members if member["role"] in {"result", "verification"}]
+    if not direct:
+        direct = [member["digest"] for member in members]
+    records.append({"identity": release_digest, "kind": "decision", "inputs": direct})
     graph = graph_from_records(records)
     found = {release_digest}
-    for member in members:
-        hit = affected(graph, member)
+    for identity in seen:
+        hit = affected(graph, identity)
         if release_digest in hit:
-            found.add(member)
-            found.update(hit)
+            found.add(identity)
+            found.update(ident for ident in hit if ident in graph)
     return found
 
 
@@ -331,8 +354,9 @@ def _notify_holders(store: Store, *, actor: str, digests: set[str], successor: s
             digest=holder["digest"],
             successor=successor,
             kind=kind,
+            commit=False,
         )
-        store.audit(
+        store._record_audit(
             principal_id=actor,
             kind="release",
             tool="operator.release_notify",
@@ -349,7 +373,7 @@ def _notify_holders(store: Store, *, actor: str, digests: set[str], successor: s
         if session_id:
             row = store.release_session(session_id)
             if row is not None and row["digest"] in digests:
-                store.mark_release_sessions_stale(row["digest"], successor)
+                store.mark_release_sessions_stale(row["digest"], successor, commit=False)
 
 
 def supersede(store: Store, *, scope: str, digest: str, actor: str) -> dict[str, Any]:
@@ -367,24 +391,34 @@ def supersede(store: Store, *, scope: str, digest: str, actor: str) -> dict[str,
     previous = store.get_release(current["digest"])
     assert previous is not None
     digests = affected_digests(previous["manifest"], current["digest"])
-    store.audit(
+
+    def change() -> dict[str, Any]:
+        _notify_holders(store, actor=actor, digests=digests, successor=digest, kind="supersede")
+        store.mark_release_closed(current["digest"], "superseded", commit=False)
+        activated_at = store.activate_release(
+            scope=scope,
+            digest=digest,
+            minimum_grade=current["minimum_grade"],
+            commit=False,
+        )
+        return {
+            "scope": scope,
+            "digest": digest,
+            "predecessor": current["digest"],
+            "grade": held,
+            "activated_at": activated_at,
+            "authorizes_equipment": False,
+        }
+
+    return store._commit_with_audit(
+        change,
         principal_id=actor,
         kind="release",
         tool="operator.release_supersede",
         code=None,
         subject_digest=digest,
-        detail={"phase": "supersede", "predecessor": current["digest"], "scope": scope},
+        detail_of=lambda _receipt: {"phase": "supersede", "predecessor": current["digest"], "scope": scope},
     )
-    _notify_holders(store, actor=actor, digests=digests, successor=digest, kind="supersede")
-    activated_at = store.activate_release(scope=scope, digest=digest, minimum_grade=current["minimum_grade"])
-    return {
-        "scope": scope,
-        "digest": digest,
-        "predecessor": current["digest"],
-        "grade": held,
-        "activated_at": activated_at,
-        "authorizes_equipment": False,
-    }
 
 
 def recall(store: Store, *, scope: str, actor: str) -> dict[str, Any]:
@@ -394,17 +428,22 @@ def recall(store: Store, *, scope: str, actor: str) -> dict[str, Any]:
     record = store.get_release(current["digest"])
     assert record is not None
     digests = affected_digests(record["manifest"], current["digest"])
-    store.audit(
+
+    def change() -> dict[str, Any]:
+        _notify_holders(store, actor=actor, digests=digests, successor=None, kind="recall")
+        store.mark_release_closed(current["digest"], "recalled", commit=False)
+        store.clear_activation(scope, commit=False)
+        return {"scope": scope, "digest": current["digest"], "successor": None, "authorizes_equipment": False}
+
+    return store._commit_with_audit(
+        change,
         principal_id=actor,
         kind="release",
-        tool="operator.release_supersede",
+        tool="operator.release_recall",
         code=None,
         subject_digest=current["digest"],
-        detail={"phase": "recall", "scope": scope},
+        detail_of=lambda _receipt: {"phase": "recall", "scope": scope},
     )
-    _notify_holders(store, actor=actor, digests=digests, successor=None, kind="recall")
-    store.clear_activation(scope)
-    return {"scope": scope, "digest": current["digest"], "successor": None, "authorizes_equipment": False}
 
 
 def stale_envelope(row: dict[str, Any]) -> dict[str, object]:
@@ -417,9 +456,9 @@ def stale_envelope(row: dict[str, Any]) -> dict[str, object]:
     }
 
 
-def refuse_if_stale(store: Store, session_id: str | None) -> None:
-    if not session_id:
-        return
-    row = store.release_session(session_id)
+def refuse_if_stale(store: Store, session_id: str | None, principal_id: str | None = None) -> None:
+    row = store.release_session(session_id) if session_id else None
+    if row is None and principal_id:
+        row = store.stale_session_for_principal(principal_id)
     if row is not None and row["status"] == "stale":
         raise Refusal(RELEASE_STALE, "This session is pinned to a superseded release.", envelope=stale_envelope(row))

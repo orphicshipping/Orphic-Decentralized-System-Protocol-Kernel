@@ -126,7 +126,7 @@ class Facade:
         session = arguments.get("session")
         if session is not None and (not isinstance(session, str) or not re.fullmatch(ATTEMPT_KEY_PATTERN, session)):
             raise Refusal(INVALID_ARGUMENT, "session is not a host token.")
-        refuse_if_stale(self.store, session)
+        refuse_if_stale(self.store, session if isinstance(session, str) else None, self.policy.principal_id)
         pointer = self._release_pointer(arguments)
         if session and pointer is not None:
             row = self.store.release_session(session)
