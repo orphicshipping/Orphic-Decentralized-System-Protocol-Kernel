@@ -192,7 +192,7 @@ Decision: a read served from the activation pointer is stamped with `release_id`
 
 Alternatives: notify only sessions that read the release digest; or silently serve the successor to a pinned session.
 
-Reason: a member digest is part of the release. A session that read that member is affected. Upgrading it in place would hide which digest it held.
+Reason: a member digest is part of the release. A session that read that member is affected. Upgrading it in place would hide which digest it held. A principal who is stale stays stale until an operator runs `release-session-clear` with `operator.release_session_clear`. A model read does not clear that pin, and another principal's session id does not either.
 
 Reversibility: the notice table can later feed a transport. This decision does not open one.
 

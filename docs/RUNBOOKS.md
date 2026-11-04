@@ -29,6 +29,19 @@ These steps are operator actions. They do not admit evidence, actuate equipment,
 4. Resume an intent that has no receipt with `resume`. Do not submit a second execution for the same idempotency key.
 5. Hosted failover and PlanetScale are specified only. Do not provision them from this runbook.
 
+## A stale release principal
+
+A principal who read an active release stays stale after that release is superseded or recalled. Omitting `session`, or presenting another principal's session id, does not clear the pin and does not serve the successor.
+
+Recovery is an operator command, not an automatic upgrade:
+
+```sh
+python3 -m odsp.operator release-session-clear --policy OPERATOR_POLICY --evidence-root ROOT \
+  --principal PRINCIPAL
+```
+
+The policy needs `operator.release_session_clear`. The command deletes that principal's stale session rows and writes an audit event. The principal's next read can pin the release that is active then. Do not clear the pin from a model tool.
+
 ## Seccomp
 
 Status: BLOCKED. `docs/SECCOMP_DRAFT.txt` is an unapplied strace draft. Do not load it into the companion. Prerequisite: a reviewed allowlist for this CPython build.

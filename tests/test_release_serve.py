@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import io
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 
+import odsp.facade as facade_mod
+import odsp.release as release_mod
 from odsp.mcp_server import _dispatch, tool_descriptors
 from odsp.operator import main
 from odsp.refusals import RELEASE_ACTIVE, RELEASE_EVIDENCE, RELEASE_GRADE, RELEASE_STALE, RELEASE_UNSEALED, Refusal
-from odsp.release import activate, affected_digests, recall, seal, supersede
+from odsp.release import activate, affected_digests, attest, recall, refuse_if_stale, seal, supersede
+from odsp.store import JournalError
 from odsp.surface import READ_TOOLS, TOOLS
 from tests.support import CAPTURE, OdspTest, write_policy
 from tests.test_release import _body, _catalog
@@ -252,3 +255,459 @@ class ReleaseServeTest(OdspTest):
         found = affected_digests(world.store.get_release(sealed["digest"])["manifest"], sealed["digest"])
         self.assertIn(member, found)
         self.assertNotIn(other, found)
+
+    def _successor(self, world, member: str, sealed: dict):
+        nxt = _body(member, limits=["successor"])
+        nxt["predecessor"] = sealed["digest"]
+        return seal(world.store, nxt, actor="operator.release")
+
+    def test_a_session_is_bound_to_the_authenticated_principal(self) -> None:
+        world, member, sealed, *_rest = self._activate()
+        world.facade.call("capabilities_list", {"session": "reader-a"})
+        successor = self._successor(world, member, sealed)
+        supersede(world.store, scope="movement.logistics", digest=successor["digest"], actor="operator.release")
+        reader = self.world("model.reader", grants=["capabilities.list"], store=world.store, root=world.root)
+        fresh = reader.facade.call("capabilities_list", {"session": "reader-b"})
+        self.assertEqual(fresh["digest"], successor["digest"])
+        with self.assertRaises(Refusal) as stolen:
+            world.facade.call("capabilities_list", {"session": "reader-b"})
+        self.assertEqual(stolen.exception.code, RELEASE_STALE)
+        self.assertEqual(stolen.exception.message, "This session is not bound to the authenticated principal.")
+        self.assertEqual(world.store.release_session("reader-b")["principal_id"], "model.reader")
+        borrowed = world.store._db.execute(
+            "SELECT COUNT(*) FROM release_retrievals WHERE principal_id = ? AND session_id = ?",
+            (world.facade.policy.principal_id, "reader-b"),
+        ).fetchone()[0]
+        self.assertEqual(int(borrowed), 0)
+        with self.assertRaises(Refusal) as direct:
+            refuse_if_stale(world.store, "reader-b", world.facade.policy.principal_id)
+        self.assertEqual(direct.exception.message, "This session is not bound to the authenticated principal.")
+        quiet = self.world("model.quiet", grants=["capabilities.list"], store=world.store, root=world.root)
+        with self.assertRaises(Refusal) as unbound:
+            refuse_if_stale(world.store, "reader-b", quiet.facade.policy.principal_id)
+        self.assertEqual(unbound.exception.message, "This session is not bound to the authenticated principal.")
+        original = facade_mod.refuse_if_stale
+        facade_mod.refuse_if_stale = lambda *_args, **_kwargs: None
+        try:
+            with self.assertRaises(Refusal) as on_read:
+                quiet.facade.call("capabilities_list", {"session": "reader-b"})
+        finally:
+            facade_mod.refuse_if_stale = original
+        self.assertEqual(on_read.exception.message, "This session is not bound to the authenticated principal.")
+        own = quiet.facade.call("capabilities_list", {"session": "reader-quiet"})
+        self.assertEqual(own["digest"], successor["digest"])
+
+    def test_reactivation_cannot_lower_the_grade_or_rewrite_the_pointer(self) -> None:
+        world, member = self._member()
+        sealed = seal(world.store, _body(member), actor="operator.release")
+        attest(world.store, digest=sealed["digest"], grade="attested", evidence_digest=member, actor="operator.release")
+        first = activate(
+            world.store,
+            scope="movement.logistics",
+            digest=sealed["digest"],
+            minimum_grade="attested",
+            actor="operator.release",
+        )
+        audits = [event for event in world.store.audit_events() if event["tool"] == "operator.release_activate"]
+        with self.assertRaises(Refusal) as lowered:
+            activate(
+                world.store,
+                scope="movement.logistics",
+                digest=sealed["digest"],
+                minimum_grade="sealed",
+                actor="operator.release",
+            )
+        self.assertEqual(lowered.exception.code, RELEASE_GRADE)
+        self.assertEqual(lowered.exception.message, "Activation cannot lower the minimum grade.")
+        pointer = world.store.active_release("movement.logistics")
+        assert pointer is not None
+        self.assertEqual(pointer["minimum_grade"], "attested")
+        self.assertEqual(pointer["activated_at"], first["activated_at"])
+        again = activate(
+            world.store,
+            scope="movement.logistics",
+            digest=sealed["digest"],
+            minimum_grade="attested",
+            actor="operator.release",
+        )
+        self.assertEqual(again["activated_at"], first["activated_at"])
+        self.assertEqual(
+            [event for event in world.store.audit_events() if event["tool"] == "operator.release_activate"],
+            audits,
+        )
+        with self.assertRaises(Refusal) as rewritten:
+            activate(
+                world.store,
+                scope="movement.logistics",
+                digest=sealed["digest"],
+                minimum_grade="independently_verified",
+                actor="operator.release",
+            )
+        self.assertEqual(rewritten.exception.code, RELEASE_GRADE)
+        self.assertEqual(world.store.active_release("movement.logistics")["minimum_grade"], "attested")
+        other_world, other_member = self._member()
+        other = seal(other_world.store, _body(other_member), actor="operator.release")
+        attest(
+            other_world.store,
+            digest=other["digest"],
+            grade="attested",
+            evidence_digest=other_member,
+            actor="operator.release",
+        )
+        held_low = activate(
+            other_world.store,
+            scope="movement.logistics",
+            digest=other["digest"],
+            minimum_grade="sealed",
+            actor="operator.release",
+        )
+        with self.assertRaises(Refusal) as raised:
+            activate(
+                other_world.store,
+                scope="movement.logistics",
+                digest=other["digest"],
+                minimum_grade="attested",
+                actor="operator.release",
+            )
+        self.assertEqual(raised.exception.code, RELEASE_ACTIVE)
+        self.assertEqual(raised.exception.message, "The active release is not re-activated.")
+        self.assertEqual(other_world.store.active_release("movement.logistics")["minimum_grade"], "sealed")
+        self.assertEqual(other_world.store.active_release("movement.logistics")["activated_at"], held_low["activated_at"])
+
+    def test_a_superseded_release_is_not_activated_again(self) -> None:
+        world, member, sealed, *_rest = self._activate()
+        successor = self._successor(world, member, sealed)
+        supersede(world.store, scope="movement.logistics", digest=successor["digest"], actor="operator.release")
+        with self.assertRaises(Refusal) as replaced:
+            activate(
+                world.store,
+                scope="movement.logistics",
+                digest=sealed["digest"],
+                minimum_grade="sealed",
+                actor="operator.release",
+            )
+        self.assertEqual(replaced.exception.code, RELEASE_ACTIVE)
+        self.assertEqual(world.store.active_release("movement.logistics")["digest"], successor["digest"])
+        self.assertEqual(world.store.release_closed(sealed["digest"]), "superseded")
+        recall(world.store, scope="movement.logistics", actor="operator.release")
+        with self.assertRaises(Refusal) as closed:
+            activate(
+                world.store,
+                scope="movement.logistics",
+                digest=sealed["digest"],
+                minimum_grade="sealed",
+                actor="operator.release",
+            )
+        self.assertEqual(closed.exception.code, RELEASE_ACTIVE)
+        self.assertEqual(closed.exception.message, "A recalled or superseded release cannot be activated.")
+        self.assertIsNone(world.store.active_release("movement.logistics"))
+
+    def test_supersede_writes_a_notify_audit_and_recall_marks_affected_releases(self) -> None:
+        world, member = self._member()
+        other = world.store.retain_observation(CAPTURE, operator_id="operator.local")["digest"]
+        body = _body(member)
+        body["members"] = [
+            {"digest": member, "role": "result"},
+            {"digest": other, "role": "evidence"},
+        ]
+        body["lineage"] = [{"identity": member, "inputs": []}]
+        sealed = seal(world.store, body, actor="operator.release")
+        activate(
+            world.store,
+            scope="movement.logistics",
+            digest=sealed["digest"],
+            minimum_grade="sealed",
+            actor="operator.release",
+        )
+        world.store.record_release_retrieval(principal_id="holder.result", session_id="result-session", digest=member)
+        world.store.record_release_retrieval(principal_id="holder.evidence", session_id="evidence-session", digest=other)
+        nxt = _body(member, limits=["successor"])
+        nxt["predecessor"] = sealed["digest"]
+        nxt["members"] = body["members"]
+        nxt["lineage"] = body["lineage"]
+        successor = seal(world.store, nxt, actor="operator.release")
+        supersede(world.store, scope="movement.logistics", digest=successor["digest"], actor="operator.release")
+        notify = [event for event in world.store.audit_events() if event["tool"] == "operator.release_notify"]
+        self.assertTrue(notify)
+        self.assertEqual(notify[-1]["detail"]["phase"], "supersede")
+        recalled = recall(world.store, scope="movement.logistics", actor="operator.release")
+        self.assertEqual(world.store.release_closed(recalled["digest"]), "recalled")
+        noticed = {row["digest"] for row in world.store.release_notices() if row["kind"] == "recall"}
+        self.assertIn(member, noticed)
+        self.assertNotIn(other, noticed)
+
+    def test_recall_needs_its_own_grant_and_a_stale_principal_is_cleared_by_the_operator(self) -> None:
+        world, member, sealed, *_rest = self._activate()
+        world.facade.call("capabilities_list", {"session": "reader-a"})
+        successor = self._successor(world, member, sealed)
+        supersede(world.store, scope="movement.logistics", digest=successor["digest"], actor="operator.release")
+        reader = self.world("model.reader", grants=["capabilities.list"], store=world.store, root=world.root)
+        reader.facade.call("capabilities_list", {"session": "reader-b"})
+        denied_recall = write_policy(world.root, "operator.other", ["operator.release_supersede"])
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = main(
+                [
+                    "release-recall",
+                    "--policy",
+                    str(denied_recall),
+                    "--evidence-root",
+                    str(world.store.root),
+                    "--scope",
+                    "movement.logistics",
+                ]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("cannot recall a release", err.getvalue())
+        self.assertEqual(world.store.active_release("movement.logistics")["digest"], successor["digest"])
+        self.assertNotIn("operator.release_recall", TOOLS.values())
+        denied_clear = write_policy(world.root, "operator.clear", ["operator.release_supersede"])
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = main(
+                [
+                    "release-session-clear",
+                    "--policy",
+                    str(denied_clear),
+                    "--evidence-root",
+                    str(world.store.root),
+                    "--principal",
+                    world.facade.policy.principal_id,
+                ]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("cannot clear a stale release pin", err.getvalue())
+        self.assertEqual(world.store.release_session("reader-a")["status"], "stale")
+        allowed_clear = write_policy(world.root, "operator.clear", ["operator.release_session_clear"])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(
+                [
+                    "release-session-clear",
+                    "--policy",
+                    str(allowed_clear),
+                    "--evidence-root",
+                    str(world.store.root),
+                    "--principal",
+                    world.facade.policy.principal_id,
+                ]
+            )
+        self.assertEqual(code, 0)
+        self.assertIn(world.facade.policy.principal_id, out.getvalue())
+        self.assertIsNone(world.store.release_session("reader-a"))
+        self.assertEqual(world.store.release_session("reader-b")["status"], "active")
+        self.assertTrue(
+            any(event["tool"] == "operator.release_session_clear" for event in world.store.audit_events())
+        )
+        restored = world.facade.call("capabilities_list", {"session": "reader-d"})
+        self.assertEqual(restored["digest"], successor["digest"])
+        allowed_recall = write_policy(world.root, "operator.recall", ["operator.release_recall"])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(
+                [
+                    "release-recall",
+                    "--policy",
+                    str(allowed_recall),
+                    "--evidence-root",
+                    str(world.store.root),
+                    "--scope",
+                    "movement.logistics",
+                ]
+            )
+        self.assertEqual(code, 0)
+        self.assertIn(successor["digest"], out.getvalue())
+        self.assertIsNone(world.store.active_release("movement.logistics"))
+
+    def test_activation_rechecks_preconditions_inside_the_write(self) -> None:
+        world, member, sealed, *_rest = self._activate()
+        second = seal(world.store, _body(member, limits=["second release"]), actor="operator.release")
+        real_active = world.store.active_release
+        calls = {"n": 0}
+
+        def hide_then_show(scope: str):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return None
+            return real_active(scope)
+
+        world.store.active_release = hide_then_show  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Refusal) as raced:
+                activate(
+                    world.store,
+                    scope="movement.logistics",
+                    digest=second["digest"],
+                    minimum_grade="sealed",
+                    actor="operator.release",
+                )
+        finally:
+            world.store.active_release = real_active  # type: ignore[method-assign]
+        self.assertEqual(raced.exception.code, RELEASE_ACTIVE)
+        self.assertEqual(real_active("movement.logistics")["digest"], sealed["digest"])
+
+        clean, other_member = self._member()
+        fresh = seal(clean.store, _body(other_member, limits=["closed during write"]), actor="operator.release")
+        real_closed = clean.store.release_closed
+        closed_calls = {"n": 0}
+
+        def open_then_closed(digest: str):
+            closed_calls["n"] += 1
+            if closed_calls["n"] == 1:
+                return None
+            return "superseded"
+
+        clean.store.release_closed = open_then_closed  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Refusal) as closed:
+                activate(
+                    clean.store,
+                    scope="movement.logistics",
+                    digest=fresh["digest"],
+                    minimum_grade="sealed",
+                    actor="operator.release",
+                )
+        finally:
+            clean.store.release_closed = real_closed  # type: ignore[method-assign]
+        self.assertEqual(closed.exception.code, RELEASE_ACTIVE)
+        self.assertGreaterEqual(closed_calls["n"], 2)
+        self.assertIsNone(clean.store.active_release("movement.logistics"))
+
+        pending_world, pending_member = self._member()
+        pending = seal(pending_world.store, _body(pending_member, limits=["grade during write"]), actor="operator.release")
+        real_grade = release_mod.current_grade
+        grade_calls = {"n": 0}
+
+        def high_then_low(store, digest: str):
+            grade_calls["n"] += 1
+            if grade_calls["n"] == 1:
+                return "attested"
+            return real_grade(store, digest)
+
+        release_mod.current_grade = high_then_low
+        try:
+            with self.assertRaises(Refusal) as grade:
+                activate(
+                    pending_world.store,
+                    scope="movement.logistics",
+                    digest=pending["digest"],
+                    minimum_grade="attested",
+                    actor="operator.release",
+                )
+        finally:
+            release_mod.current_grade = real_grade
+        self.assertEqual(grade.exception.code, RELEASE_GRADE)
+        self.assertGreaterEqual(grade_calls["n"], 2)
+        self.assertIsNone(pending_world.store.active_release("movement.logistics"))
+
+    def test_seal_attest_activate_supersede_and_recall_roll_back_with_the_journal(self) -> None:
+        world, member = self._member()
+        body = _body(member)
+
+        def fail(_event: dict) -> int:
+            raise OSError("disk full")
+
+        original = world.store._append_jsonl
+        world.store._append_jsonl = fail  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(JournalError):
+                seal(world.store, body, actor="operator.release")
+        finally:
+            world.store._append_jsonl = original  # type: ignore[method-assign]
+        self.assertEqual(int(world.store._db.execute("SELECT COUNT(*) FROM releases").fetchone()[0]), 0)
+        self.assertFalse(any(event["tool"] == "operator.release_seal" for event in world.store.audit_events()))
+
+        sealed = seal(world.store, body, actor="operator.release")
+        world.store._db.execute(
+            "CREATE TRIGGER deny_grade BEFORE INSERT ON release_grades BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        try:
+            with self.assertRaises(Exception):
+                attest(
+                    world.store,
+                    digest=sealed["digest"],
+                    grade="attested",
+                    evidence_digest=member,
+                    actor="operator.release",
+                )
+        finally:
+            world.store._db.execute("DROP TRIGGER deny_grade")
+        self.assertEqual(release_mod.current_grade(world.store, sealed["digest"]), "sealed")
+        self.assertFalse(any(event["tool"] == "operator.release_attest" for event in world.store.audit_events()))
+        world.store._append_jsonl = fail  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(JournalError):
+                attest(
+                    world.store,
+                    digest=sealed["digest"],
+                    grade="attested",
+                    evidence_digest=member,
+                    actor="operator.release",
+                )
+        finally:
+            world.store._append_jsonl = original  # type: ignore[method-assign]
+        self.assertEqual(release_mod.current_grade(world.store, sealed["digest"]), "sealed")
+        self.assertFalse(any(event["tool"] == "operator.release_attest" for event in world.store.audit_events()))
+
+        world.store._append_jsonl = fail  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(JournalError):
+                activate(
+                    world.store,
+                    scope="movement.logistics",
+                    digest=sealed["digest"],
+                    minimum_grade="sealed",
+                    actor="operator.release",
+                )
+        finally:
+            world.store._append_jsonl = original  # type: ignore[method-assign]
+        self.assertIsNone(world.store.active_release("movement.logistics"))
+        self.assertFalse(any(event["tool"] == "operator.release_activate" for event in world.store.audit_events()))
+
+        activate(
+            world.store,
+            scope="movement.logistics",
+            digest=sealed["digest"],
+            minimum_grade="sealed",
+            actor="operator.release",
+        )
+        successor = self._successor(world, member, sealed)
+        world.store._append_jsonl = fail  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(JournalError):
+                supersede(world.store, scope="movement.logistics", digest=successor["digest"], actor="operator.release")
+        finally:
+            world.store._append_jsonl = original  # type: ignore[method-assign]
+        self.assertEqual(world.store.active_release("movement.logistics")["digest"], sealed["digest"])
+        self.assertIsNone(world.store.release_closed(sealed["digest"]))
+        self.assertFalse(any(event["tool"] == "operator.release_supersede" for event in world.store.audit_events()))
+        world.store._db.execute(
+            "CREATE TRIGGER deny_close BEFORE INSERT ON release_closed BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        try:
+            with self.assertRaises(Exception):
+                supersede(world.store, scope="movement.logistics", digest=successor["digest"], actor="operator.release")
+        finally:
+            world.store._db.execute("DROP TRIGGER deny_close")
+        self.assertEqual(world.store.active_release("movement.logistics")["digest"], sealed["digest"])
+        self.assertFalse(any(event["tool"] == "operator.release_supersede" for event in world.store.audit_events()))
+
+        world.store._append_jsonl = fail  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(JournalError):
+                recall(world.store, scope="movement.logistics", actor="operator.release")
+        finally:
+            world.store._append_jsonl = original  # type: ignore[method-assign]
+        self.assertEqual(world.store.active_release("movement.logistics")["digest"], sealed["digest"])
+        self.assertIsNone(world.store.release_closed(sealed["digest"]))
+        self.assertFalse(any(event["tool"] == "operator.release_recall" for event in world.store.audit_events()))
+        world.store._db.execute(
+            "CREATE TRIGGER deny_clear BEFORE DELETE ON release_activation BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        try:
+            with self.assertRaises(Exception):
+                recall(world.store, scope="movement.logistics", actor="operator.release")
+        finally:
+            world.store._db.execute("DROP TRIGGER deny_clear")
+        self.assertEqual(world.store.active_release("movement.logistics")["digest"], sealed["digest"])
+        self.assertFalse(any(event["tool"] == "operator.release_recall" for event in world.store.audit_events()))

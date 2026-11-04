@@ -33,6 +33,7 @@ from odsp.refusals import (
     NOT_A_RESULT,
     NOT_FOUND,
     PRINCIPAL_MISMATCH,
+    RELEASE_STALE,
     SELF_ADMISSION_FORBIDDEN,
     UNADMITTED_PLAN,
     OUTCOME_UNKNOWN,
@@ -122,11 +123,21 @@ class Facade:
             raise Refusal(INVALID_ARGUMENT, "release_scope is required when more than one release is active.")
         return rows[0] if rows else None
 
+    def _bind_session(self, session: str | None) -> None:
+        """A session id is usable only by the principal it was pinned to."""
+        if not session:
+            return
+        row = self.store.release_session(session)
+        if row is not None and row["principal_id"] != self.policy.principal_id:
+            raise Refusal(RELEASE_STALE, "This session is not bound to the authenticated principal.")
+
     def _release_gate(self, arguments: dict[str, Any]) -> None:
         session = arguments.get("session")
         if session is not None and (not isinstance(session, str) or not re.fullmatch(ATTEMPT_KEY_PATTERN, session)):
             raise Refusal(INVALID_ARGUMENT, "session is not a host token.")
-        refuse_if_stale(self.store, session if isinstance(session, str) else None, self.policy.principal_id)
+        bound = session if isinstance(session, str) else None
+        self._bind_session(bound)
+        refuse_if_stale(self.store, bound, self.policy.principal_id)
         pointer = self._release_pointer(arguments)
         if session and pointer is not None:
             row = self.store.release_session(session)
