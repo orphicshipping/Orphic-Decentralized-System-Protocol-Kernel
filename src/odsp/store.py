@@ -756,7 +756,11 @@ class Store:
         subject_digest: str | None,
         detail_of: Any,
     ) -> Any:
-        """Run a state change and its audit event in one transaction."""
+        """Run a state change and its audit event in one transaction.
+
+        The state change is not committed if the journal write fails, and the
+        audit row is not committed if the state change fails.
+        """
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             offset: int | None = None
