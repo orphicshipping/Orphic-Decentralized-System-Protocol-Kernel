@@ -74,6 +74,9 @@ class SqliteBackend:
     def execute(self, sql: str, params: tuple = ()) -> Any:
         return self._db.execute(sql.replace("%s", "?"), params)
 
+    def begin_immediate(self) -> None:
+        self._db.execute("BEGIN IMMEDIATE")
+
     def commit(self) -> None:
         self._db.commit()
 
@@ -82,16 +85,23 @@ class SqliteBackend:
 
 
 class PostgresBackend:
-    def __init__(self, dsn: str) -> None:
+    def __init__(self, dsn: str, *, schema: str | None = None, create: bool = True) -> None:
         import psycopg2
+        import re
 
         self._db = psycopg2.connect(dsn)
         self._db.autocommit = False
         with self._db.cursor() as cursor:
-            for statement in _SCHEMA.split(";"):
-                text = statement.strip()
-                if text:
-                    cursor.execute(text)
+            if schema is not None:
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", schema) is None:
+                    raise ValueError("invalid schema")
+                cursor.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+                cursor.execute(f"SET search_path TO {schema}")
+            if create:
+                for statement in _SCHEMA.split(";"):
+                    text = statement.strip()
+                    if text:
+                        cursor.execute(text)
         self._db.commit()
 
     def close(self) -> None:
@@ -101,6 +111,10 @@ class PostgresBackend:
         cursor = self._db.cursor()
         cursor.execute(sql.replace("?", "%s"), params)
         return cursor
+
+    def begin_immediate(self) -> None:
+        cursor = self._db.cursor()
+        cursor.execute("LOCK TABLE jobs IN EXCLUSIVE MODE")
 
     def commit(self) -> None:
         self._db.commit()

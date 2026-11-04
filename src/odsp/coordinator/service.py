@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 from typing import Any
 
 from odsp.coordinator.backend import CorruptRecord, loads
@@ -33,6 +34,14 @@ def _canonical(value: Any) -> bytes:
 
 def _digest(value: Any) -> str:
     return "sha256:" + hashlib.sha256(_canonical(value)).hexdigest()
+
+
+def _refused(code: str) -> dict[str, Any]:
+    return {"status": "refused", "code": code, "authorizes_execution": False}
+
+
+def _integrity(exc: BaseException) -> bool:
+    return type(exc).__name__ == "IntegrityError" or isinstance(exc, sqlite3.IntegrityError)
 
 
 class Coordinator:
@@ -92,8 +101,10 @@ class Coordinator:
 
     def submit(self, operation: str, arguments: dict[str, Any], idempotency_key: str) -> dict[str, Any]:
         digest = _digest({"operation": operation, "arguments": arguments})
+        self.backend.begin_immediate()
         existing = self.read_job(idempotency_key)
         if existing is not None:
+            self.backend.commit()
             if existing["request_digest"] != digest:
                 raise ValueError("idempotency_key_conflict")
             replay = dict(existing)
@@ -108,13 +119,21 @@ class Coordinator:
             "executions": 1,
             "authorizes_execution": False,
         }
-        self.backend.execute(
-            "INSERT INTO jobs (idempotency_key, request_digest, operation, status, fencing_token, executions, body) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (idempotency_key, digest, operation, "intent", 0, 1, _canonical(intent).decode("ascii")),
-        )
+        try:
+            self.backend.execute(
+                "INSERT INTO jobs (idempotency_key, request_digest, operation, status, fencing_token, executions, body) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (idempotency_key, digest, operation, "intent", 0, 1, _canonical(intent).decode("ascii")),
+            )
+        except Exception as exc:
+            if not _integrity(exc):
+                raise
+            self.backend.rollback()
+            return _refused("idempotency_conflict")
         self._append({"step": "intent", "key": idempotency_key, "digest": digest})
         self._maybe_crash("after_intent")
         token = self._lease(idempotency_key)
+        if token is None:
+            return _refused("fencing_token_mismatch")
         artifact = {**intent, "status": "running", "fencing_token": token}
         receipt = {
             "schema": "odsp.coordinator-receipt.v1",
@@ -124,13 +143,17 @@ class Coordinator:
         }
         published = {"status": "running", "request_digest": digest, "artifact": artifact, "receipt": receipt}
         # One transaction publishes the artifact body and the receipt.
-        self.backend.execute(
-            "UPDATE jobs SET status = ?, fencing_token = ?, body = ? WHERE idempotency_key = ?",
-            ("running", token, _canonical(published).decode("ascii"), idempotency_key),
+        updated = self.backend.execute(
+            "UPDATE jobs SET status = ?, fencing_token = ?, body = ? WHERE idempotency_key = ? AND fencing_token = ?",
+            ("running", token, _canonical(published).decode("ascii"), idempotency_key, 0),
         )
+        if updated.rowcount != 1:
+            self.backend.rollback()
+            return _refused("fencing_token_mismatch")
         self._append({"step": "publish", "key": idempotency_key, "artifact_digest": receipt["artifact_digest"]})
         self.backend.commit()
         self._maybe_crash("after_publish")
+        self.backend.begin_immediate()
         self.backend.execute(
             "INSERT INTO outbox (seq, subject, body) VALUES (?, ?, ?)",
             (self._next_seq("outbox"), "coordinator.job", _canonical({"key": idempotency_key, "digest": digest}).decode("ascii")),
@@ -141,21 +164,40 @@ class Coordinator:
         assert finished is not None
         return {**finished, "replayed": False, "authorizes_execution": False}
 
-    def _lease(self, name: str) -> int:
+    def _lease(self, name: str) -> int | None:
+        """Compare-and-swap the lease. None means the token moved and the transaction was rolled back."""
         cursor = self.backend.execute("SELECT token FROM leases WHERE name = ?", (name,))
         row = cursor.fetchone()
-        token = 1 if row is None else int(row[0]) + 1
         if row is None:
-            self.backend.execute("INSERT INTO leases (name, token, holder) VALUES (?, ?, ?)", (name, token, "coordinator"))
-        else:
-            self.backend.execute("UPDATE leases SET token = ? WHERE name = ?", (token, name))
+            try:
+                self.backend.execute(
+                    "INSERT INTO leases (name, token, holder) VALUES (?, ?, ?)",
+                    (name, 1, "coordinator"),
+                )
+            except Exception as exc:
+                if not _integrity(exc):
+                    raise
+                self.backend.rollback()
+                return None
+            return 1
+        previous = int(row[0])
+        token = previous + 1
+        updated = self.backend.execute(
+            "UPDATE leases SET token = ? WHERE name = ? AND token = ?",
+            (token, name, previous),
+        )
+        if updated.rowcount != 1:
+            self.backend.rollback()
+            return None
         return token
 
     def handoff(self, grant_id: str, artifact: dict[str, Any]) -> dict[str, Any]:
         """Read the existing grant and write artifact plus receipt under one lock."""
+        self.backend.begin_immediate()
         cursor = self.backend.execute("SELECT artifact, receipt FROM handoffs WHERE grant_id = ?", (grant_id,))
         row = cursor.fetchone()
         if row is not None:
+            self.backend.commit()
             return {"grant_id": grant_id, "replayed": True, "artifact": loads(row[0]), "receipt": loads(row[1])}
         receipt = {"schema": "odsp.coordinator-claim-receipt.v1", "artifact_digest": _digest(artifact)}
         self.backend.execute(
@@ -218,6 +260,15 @@ class Coordinator:
         if existing is None:
             return self.submit(operation, arguments, idempotency_key)
         if existing.get("status") == "running" and "receipt" in existing:
+            cursor = self.backend.execute("SELECT COUNT(*) FROM outbox WHERE body LIKE ?", (f"%{idempotency_key}%",))
+            if int(cursor.fetchone()[0]) == 0:
+                self.backend.begin_immediate()
+                self.backend.execute(
+                    "INSERT INTO outbox (seq, subject, body) VALUES (?, ?, ?)",
+                    (self._next_seq("outbox"), "coordinator.job", _canonical({"key": idempotency_key, "digest": existing["request_digest"]}).decode("ascii")),
+                )
+                self._append({"step": "outbox", "key": idempotency_key})
+                self.backend.commit()
             replay = dict(existing)
             replay["replayed"] = True
             replay["authorizes_execution"] = False
@@ -225,7 +276,18 @@ class Coordinator:
         if existing.get("status") != "intent":
             raise ValueError("job is not resumable")
         self.crash_at = None
+        self.backend.begin_immediate()
+        cursor = self.backend.execute(
+            "SELECT status, fencing_token FROM jobs WHERE idempotency_key = ?",
+            (idempotency_key,),
+        )
+        held = cursor.fetchone()
+        if held is None or held[0] != "intent" or int(held[1]) != 0:
+            self.backend.rollback()
+            return _refused("fencing_token_mismatch")
         token = self._lease(idempotency_key)
+        if token is None:
+            return _refused("fencing_token_mismatch")
         artifact = {**existing, "status": "running", "fencing_token": token}
         receipt = {
             "schema": "odsp.coordinator-receipt.v1",
@@ -234,10 +296,13 @@ class Coordinator:
             "artifact_digest": _digest(artifact),
         }
         body = {"status": "running", "request_digest": existing["request_digest"], "artifact": artifact, "receipt": receipt}
-        self.backend.execute(
-            "UPDATE jobs SET status = ?, fencing_token = ?, body = ? WHERE idempotency_key = ?",
-            ("running", token, _canonical(body).decode("ascii"), idempotency_key),
+        updated = self.backend.execute(
+            "UPDATE jobs SET status = ?, fencing_token = ?, body = ? WHERE idempotency_key = ? AND status = ? AND fencing_token = ?",
+            ("running", token, _canonical(body).decode("ascii"), idempotency_key, "intent", 0),
         )
+        if updated.rowcount != 1:
+            self.backend.rollback()
+            return _refused("fencing_token_mismatch")
         self._append({"step": "publish", "key": idempotency_key, "artifact_digest": receipt["artifact_digest"]})
         self.backend.execute(
             "INSERT INTO outbox (seq, subject, body) VALUES (?, ?, ?)",

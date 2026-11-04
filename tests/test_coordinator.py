@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -44,7 +45,7 @@ class CoordinatorTest(unittest.TestCase):
             resumed = Coordinator(SqliteBackend(str(root / "intent.sqlite")))
             done = resumed.resume("job-1", "measure", ARGUMENTS)
             self.assertEqual(done["receipt"]["artifact_digest"], finished["receipt"]["artifact_digest"])
-            self.assertEqual(resumed.verify_chain()[:8], resumed.verify_chain()[:8])
+            self.assertEqual(resumed.verify_chain(), resumed.checkpoint()["chain_head"])
             intent_snapshot = resumed.checkpoint()
             resumed.close()
             cold = _sqlite(root / "intent-cold.sqlite")
@@ -73,27 +74,71 @@ class CoordinatorTest(unittest.TestCase):
             corrupt.close()
             handoff.close()
 
+    def test_publish_crash_readds_outbox_and_stale_fence_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clean = _sqlite(root / "clean.sqlite")
+            finished = clean.submit("measure", ARGUMENTS, "job-1")
+            clean.close()
+
+            crashed = Coordinator(SqliteBackend(str(root / "publish.sqlite")), crash_at="after_publish")
+            with self.assertRaises(Crash):
+                crashed.submit("measure", ARGUMENTS, "job-1")
+            crashed.close()
+            opened = SqliteBackend(str(root / "publish.sqlite"))
+            self.assertEqual(int(opened.execute("SELECT COUNT(*) FROM outbox").fetchone()[0]), 0)
+            opened.close()
+            resumed = Coordinator(SqliteBackend(str(root / "publish.sqlite")))
+            done = resumed.resume("job-1", "measure", ARGUMENTS)
+            self.assertTrue(done["replayed"])
+            self.assertEqual(done["receipt"]["artifact_digest"], finished["receipt"]["artifact_digest"])
+            self.assertEqual(int(resumed.backend.execute("SELECT COUNT(*) FROM outbox").fetchone()[0]), 1)
+            self.assertEqual(resumed.verify_chain(), resumed.checkpoint()["chain_head"])
+            resumed.close()
+
+            stale = _sqlite(root / "stale.sqlite")
+            stale.backend.execute(
+                "INSERT INTO jobs (idempotency_key, request_digest, operation, status, fencing_token, executions, body) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("job-stale", "sha256:" + "ab" * 32, "measure", "intent", 4, 1, '{"schema":"odsp.coordinator-intent.v1","status":"intent"}'),
+            )
+            stale.backend.commit()
+            refused = stale.resume("job-stale", "measure", ARGUMENTS)
+            self.assertEqual(refused, {"status": "refused", "code": "fencing_token_mismatch", "authorizes_execution": False})
+            self.assertEqual(int(stale.backend.execute("SELECT fencing_token FROM jobs WHERE idempotency_key = 'job-stale'").fetchone()[0]), 4)
+            stale.close()
+
+            duplicate = _sqlite(root / "duplicate.sqlite")
+            real = duplicate.backend.execute
+
+            def clash(sql: str, params: tuple = ()) -> object:
+                if sql.startswith("INSERT INTO jobs"):
+                    raise sqlite3.IntegrityError("UNIQUE constraint failed: jobs.idempotency_key")
+                return real(sql, params)
+
+            duplicate.backend.execute = clash  # type: ignore[method-assign]
+            envelope = duplicate.submit("measure", ARGUMENTS, "job-dup")
+            self.assertEqual(envelope["status"], "refused")
+            self.assertEqual(envelope["code"], "idempotency_conflict")
+            self.assertFalse(envelope["authorizes_execution"])
+            duplicate.close()
+
     def test_memory_transport_and_postgres_when_configured(self) -> None:
         transport = MemoryTransport()
         transport.publish("coordinator.job", b"{}")
         self.assertEqual(transport.pull("coordinator.job"), [b"{}"])
-        try:
-            from odsp.coordinator.transport import NatsTransport
+        from odsp.coordinator.transport import NatsTransport
 
-            NatsTransport().publish("odsp.coordinator", b"{}")
-        except OSError:
-            pass
-        dsn = os.environ.get("ODSP_POSTGRES_DSN", "dbname=odsp_test user=odsp password=odsp host=127.0.0.1")
+        with self.assertRaises(ValueError):
+            NatsTransport().publish("bad subject", b"{}")
+        dsn = os.environ.get("ODSP_POSTGRES_DSN")
+        if not dsn:
+            self.skipTest("BLOCKED ODSP_POSTGRES_DSN is not set; Postgres is not contacted")
+        schema = "odsp_fix6"
         try:
-            backend = PostgresBackend(dsn)
+            backend = PostgresBackend(dsn, schema=schema)
         except Exception as exc:
-            self.skipTest(f"postgres unavailable: {exc}")
+            self.skipTest("BLOCKED postgres unavailable: " + str(exc)[:180])
         name = "pg-" + next(tempfile._get_candidate_names())
-        backend.execute("DELETE FROM chain")
-        backend.execute("DELETE FROM outbox")
-        backend.execute("DELETE FROM jobs")
-        backend.execute("DELETE FROM leases")
-        backend.commit()
         service = Coordinator(backend)
         try:
             result = service.submit("measure", ARGUMENTS, name)
@@ -104,3 +149,9 @@ class CoordinatorTest(unittest.TestCase):
             self.assertIn("PlanetScale", service.planetscale)
         finally:
             service.close()
+            drop = PostgresBackend(dsn, create=False)
+            try:
+                drop.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+                drop.commit()
+            finally:
+                drop.close()
