@@ -162,6 +162,22 @@
       "models": [],
       "flagged": true,
       "note": "FLAGGED cross-domain example. Binds a retained raster and a retained GNSS capture. Does not fuse or actuate."
+    },
+    {
+      "id": "logistics.operational_records@1.0.0",
+      "name": "logistics.operational_records",
+      "version": "1.0.0",
+      "source": "src/odsp/instruments/logistics_records.py",
+      "source_sha256": "776230d1546d257843128d02feb633f2853866db0c3c74d657b16017fdfa3987",
+      "canonical_sha256": "cc05dc27bdc5e243e60a5303fa4c889c73644316dc0ef0c3e1c17063e9f38230",
+      "entry": "logistics_records.py",
+      "needs_pyproj": false,
+      "evidence_count": 1,
+      "input_schema": "odsp.logistics_fixture.v1",
+      "capture_type": "logistics.operational_records",
+      "models": [],
+      "flagged": true,
+      "note": "FLAGGED new local instrument. Fixture reads ported from pilot src/ciw/logistics_profile.py at 34361b98. Adapter contract 217a09016116123a5be95544b870e990c895e142. No live endpoint."
     }
   ]
 }

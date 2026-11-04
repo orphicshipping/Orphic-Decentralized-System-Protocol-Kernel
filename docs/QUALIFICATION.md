@@ -37,3 +37,5 @@ These rows cite a local numeric receipt. They are not a green GitHub Actions run
 - `math.covariance_propagation` — `tests.test_e2e.EndToEndTest.test_inspect_plan_admit_run_retain_compare_review` at `3ff6fda`. Identity trace of station A is 0.875. `scale_half` trace is 0.21875. The compare delta is -0.65625.
 
 `geo.crs_reproject`, `materials.cantera_import`, and `materials.julia_import` are IMPLEMENTED-LOCAL. The unit workflow installs the pyproj pin, and the imports were observed on this machine. There is no green CI receipt.
+
+`logistics.operational_records` is IMPLEMENTED-LOCAL. `tests.test_logistics_records.LogisticsRecordsTest.test_a_fixture_catalog_stays_synthetic_and_does_not_execute` reads the pilot catalog fixture and counts 2 definitions. `authorizes_execution` is false. The adapter contract commit is `217a09016116123a5be95544b870e990c895e142` from `src/ciw/logistics_profile.py` at `34361b98`. No live endpoint is opened.

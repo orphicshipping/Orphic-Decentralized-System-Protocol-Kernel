@@ -73,6 +73,8 @@ def _handlers() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
     from odsp.instruments.crs_reproject import reproject
     from odsp.instruments.epoch_change import INSTRUMENT_ID as epoch_id
     from odsp.instruments.epoch_change import detect
+    from odsp.instruments.logistics_records import INSTRUMENT_ID as logistics_id
+    from odsp.instruments.logistics_records import read_records
     from odsp.instruments.scene_control import INSTRUMENT_ID as scene_id
     from odsp.instruments.scene_control import bind
 
@@ -84,6 +86,7 @@ def _handlers() -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
         band_id: index_capture,
         cloud_id: summarize,
         scene_id: bind,
+        logistics_id: read_records,
     }
 
 

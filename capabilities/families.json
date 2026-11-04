@@ -56,9 +56,9 @@
       "capabilities": [
         {
           "id": "logistics.operational_records",
-          "status": "SPECIFIED",
-          "evidence": "docs/PROGRAM_CHARTER.md section 2.3",
-          "pilot_source": null
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_logistics_records.py catalog record_count 2; authorizes_execution false",
+          "pilot_source": "src/ciw/logistics_profile.py"
         },
         {
           "id": "logistics.trade_capture",
