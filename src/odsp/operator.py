@@ -15,7 +15,7 @@ from odsp.panel import stage_rows, views
 from odsp.instruments.covariance import CaptureRejected
 from odsp.policy import PolicyError, load_policy
 from odsp.refusals import MISSING_GRANT, Refusal
-from odsp.store import Store
+from odsp.store import JournalError, Store
 from odsp.transport_stub import stream_transport_status
 
 
@@ -92,11 +92,31 @@ def main(argv: list[str] | None = None) -> int:
     panel.add_argument("--evidence-root", required=True)
     panel.add_argument("--output", required=True)
 
+    release_seal = sub.add_parser("release-seal")
+    release_seal.add_argument("--policy", required=True)
+    release_seal.add_argument("--evidence-root", required=True)
+    release_seal.add_argument("--body", required=True)
+
+    release_attest = sub.add_parser("release-attest")
+    release_attest.add_argument("--policy", required=True)
+    release_attest.add_argument("--evidence-root", required=True)
+    release_attest.add_argument("--digest", required=True)
+    release_attest.add_argument("--grade", required=True)
+    release_attest.add_argument("--evidence", required=True)
+
+    release_activate = sub.add_parser("release-activate")
+    release_activate.add_argument("--policy", required=True)
+    release_activate.add_argument("--evidence-root", required=True)
+    release_activate.add_argument("--scope", required=True)
+    release_activate.add_argument("--digest", required=True)
+    release_activate.add_argument("--minimum-grade", required=True)
+
     args = parser.parse_args(argv)
     if args.command == "transport-status":
         json.dump(stream_transport_status(), sys.stdout)
         sys.stdout.write("\n")
         return 0
+    store = None
     try:
         policy = load_policy(Path(args.policy))
         store = Store(Path(args.evidence_root))
@@ -212,13 +232,56 @@ def main(argv: list[str] | None = None) -> int:
             json.dump({"views": ["map", "graph", "timeline"], "resolves_reviews": False}, sys.stdout)
             sys.stdout.write("\n")
             return 0
+        if args.command == "release-seal":
+            if not policy.has("operator.release_seal"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot seal a release.")
+            from odsp.release import seal
+
+            body = json.loads(Path(args.body).read_text(encoding="utf-8"))
+            receipt = seal(store, body, actor=policy.principal_id)
+            json.dump(receipt, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "release-attest":
+            if not policy.has("operator.release_attest"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot attest a release.")
+            from odsp.release import attest
+
+            receipt = attest(
+                store,
+                digest=args.digest,
+                grade=args.grade,
+                evidence_digest=args.evidence,
+                actor=policy.principal_id,
+            )
+            json.dump(receipt, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "release-activate":
+            if not policy.has("operator.release_activate"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot activate a release.")
+            from odsp.release import activate
+
+            receipt = activate(
+                store,
+                scope=args.scope,
+                digest=args.digest,
+                minimum_grade=args.minimum_grade,
+                actor=policy.principal_id,
+            )
+            json.dump(receipt, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
         if args.command == "audit":
             for event in store.audit_events():
                 sys.stdout.write(json.dumps(event, sort_keys=True) + "\n")
             return 0
-    except (PolicyError, CaptureRejected, Refusal, json.JSONDecodeError, OSError) as exc:
+    except (PolicyError, CaptureRejected, Refusal, JournalError, json.JSONDecodeError, OSError) as exc:
         sys.stderr.write(f"odsp-operator: {exc}\n")
         return 2
+    finally:
+        if store is not None:
+            store.close()
     return 2
 
 

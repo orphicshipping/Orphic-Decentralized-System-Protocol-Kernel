@@ -4,7 +4,7 @@ Operator commands are not MCP tools. The model facade must not be able to read t
 
 ## Dedicated uid
 
-Run `admit`, `retain`, `review-resolve`, `recover`, `checkpoint`, and `review-view` as a user that the model uid cannot read. This environment has not been given a second uid, so the split is BLOCKED. Prerequisite: an operator account whose home and policy file are mode `0700` and not readable by the facade uid.
+Run `admit`, `retain`, `review-resolve`, `recover`, `checkpoint`, `review-view`, `release-seal`, `release-attest`, and `release-activate` as a user that the model uid cannot read. This environment has not been given a second uid, so the split is BLOCKED. Prerequisite: an operator account whose home and policy file are mode `0700` and not readable by the facade uid.
 
 ```sh
 python3 -m odsp.operator admit --policy OPERATOR_POLICY --evidence-root ROOT \
@@ -15,8 +15,16 @@ python3 -m odsp.operator checkpoint --policy OPERATOR_POLICY --evidence-root ROO
   --output checkpoint.tar
 python3 -m odsp.operator review-view --policy OPERATOR_POLICY --evidence-root ROOT \
   --output reviews.html
+python3 -m odsp.operator release-seal --policy OPERATOR_POLICY --evidence-root ROOT \
+  --body release.json
+python3 -m odsp.operator release-attest --policy OPERATOR_POLICY --evidence-root ROOT \
+  --digest sha256:... --grade attested --evidence sha256:...
+python3 -m odsp.operator release-activate --policy OPERATOR_POLICY --evidence-root ROOT \
+  --scope movement.logistics --digest sha256:... --minimum-grade sealed
 ```
 
 `review-view` is a static localhost file. It has no resolve control. Resolution stays on `review-resolve`.
+
+`release-seal`, `release-attest`, and `release-activate` each require their own grant on the authenticated principal: `operator.release_seal`, `operator.release_attest`, or `operator.release_activate`. The payload's `agent_id`, `owner`, and principal fields are ignored. `sealed_by` is the policy principal. A model policy cannot carry these grants. The body must include an observation envelope that references a member, and `unresolved_uncertainty` must name every envelope field that is `UNRESOLVED`. `authorizes_equipment` must be false. A release confers no equipment authority.
 
 A claimed run marked `recovery_hold` is not resumed by `run_submit`.
