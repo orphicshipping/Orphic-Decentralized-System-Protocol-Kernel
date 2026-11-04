@@ -168,7 +168,7 @@
       "name": "logistics.operational_records",
       "version": "1.0.0",
       "source": "src/odsp/instruments/logistics_records.py",
-      "source_sha256": "776230d1546d257843128d02feb633f2853866db0c3c74d657b16017fdfa3987",
+      "source_sha256": "4f2b5df36675d223f5889d8f6ffe7e09ca5eee21bec8d2696eee04e34b06910f",
       "canonical_sha256": "cc05dc27bdc5e243e60a5303fa4c889c73644316dc0ef0c3e1c17063e9f38230",
       "entry": "logistics_records.py",
       "needs_pyproj": false,

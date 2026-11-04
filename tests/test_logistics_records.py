@@ -87,3 +87,47 @@ class LogisticsRecordsTest(OdspTest):
         with self.assertRaises(ValueError) as person:
             read_records(_job(capture))
         self.assertEqual(str(person.exception), "person_field_refused")
+
+    def test_accept_result_refuses_a_live_endpoint_flag(self) -> None:
+        capture = _catalog()
+        produced = read_records(_job(capture))
+        produced["live_endpoint"] = True
+        with self.assertRaises(Refusal) as caught:
+            accept_result(
+                produced,
+                body={"instrument_id": INSTRUMENT_ID, "evidence_ids": [digest_of(capture)], "parameters": {"read": "fixture"}},
+                captures=[capture],
+            )
+        self.assertEqual(caught.exception.code, WORKER_FAILED)
+
+    def test_a_live_key_without_a_url_is_refused(self) -> None:
+        capture = _catalog()
+        capture["token"] = "local-secret"
+        with self.assertRaises(ValueError) as caught:
+            read_records(_job(capture))
+        self.assertEqual(str(caught.exception), "live_endpoint_refused")
+
+    def test_a_url_outside_the_live_keys_is_refused(self) -> None:
+        capture = _catalog()
+        capture["fixture"]["remark"] = "https://upstream.example/api"
+        with self.assertRaises(ValueError) as caught:
+            read_records(_job(capture))
+        self.assertEqual(str(caught.exception), "live_endpoint_refused")
+
+    def test_catalog_implementations_must_be_a_list(self) -> None:
+        capture = _catalog()
+        capture["fixture"]["capabilities"]["implementations"] = {"capabilityId": "a"}
+        with self.assertRaises(ValueError) as caught:
+            read_records(_job(capture))
+        self.assertEqual(str(caught.exception), "invalid_catalog")
+
+    def test_person_keys_come_from_screening(self) -> None:
+        from odsp.instruments import logistics_records
+        from odsp.screening import PERSON_KEYS
+
+        self.assertIs(logistics_records.PERSON_KEYS, PERSON_KEYS)
+        capture = _catalog()
+        capture["fixture"]["email"] = "a@b.example"
+        with self.assertRaises(ValueError) as caught:
+            read_records(_job(capture))
+        self.assertEqual(str(caught.exception), "person_field_refused")

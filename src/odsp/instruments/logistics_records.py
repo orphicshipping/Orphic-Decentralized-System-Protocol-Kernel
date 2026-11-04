@@ -16,7 +16,6 @@ from typing import Any
 
 try:
     from odsp.canonical import canonical_bytes, digest_of
-    from odsp.screening import PERSON_KEYS
 except ImportError:
     import importlib.util
 
@@ -27,7 +26,7 @@ except ImportError:
     _spec.loader.exec_module(_canonical)
     canonical_bytes = _canonical.canonical_bytes
     digest_of = _canonical.digest_of
-    PERSON_KEYS = frozenset({"person", "person_id", "person_subject", "person_name", "individual"})
+from odsp.screening import PERSON_KEYS
 
 INSTRUMENT_ID = "logistics.operational_records@1.0.0"
 CONTRACT = "217a09016116123a5be95544b870e990c895e142"
@@ -126,7 +125,8 @@ def _record_count(source: dict[str, Any], fixture: dict[str, Any]) -> int:
         if catalog.get("executionAuthorized") is not False:
             raise ValueError("authorizes_execution")
         definitions = catalog.get("definitions")
-        if type(definitions) is not list:
+        implementations = catalog.get("implementations")
+        if type(definitions) is not list or type(implementations) is not list:
             raise ValueError("invalid_catalog")
         return len(definitions)
     if kind == "compute":
