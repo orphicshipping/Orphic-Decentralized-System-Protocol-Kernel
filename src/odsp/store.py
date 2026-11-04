@@ -260,6 +260,14 @@ class Store:
                 status TEXT NOT NULL,
                 successor TEXT
             );
+            CREATE TABLE IF NOT EXISTS release_joins (
+                left_digest TEXT NOT NULL,
+                right_digest TEXT NOT NULL,
+                evidence TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (left_digest, right_digest)
+            );
             CREATE TABLE IF NOT EXISTS release_notices (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 principal_id TEXT NOT NULL,
@@ -1487,6 +1495,32 @@ class Store:
             except Exception:
                 self._db.rollback()
                 raise
+
+    def put_join(self, *, left_digest: str, right_digest: str, evidence: list[str], actor: str) -> None:
+        with self._lock:
+            self._db.execute(
+                """
+                INSERT INTO release_joins (left_digest, right_digest, evidence, actor, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (left_digest, right_digest, canonical_bytes(evidence).decode("ascii"), actor, _now()),
+            )
+            self._db.commit()
+
+    def find_join(self, left_digest: str, right_digest: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                """
+                SELECT left_digest, right_digest, evidence, actor FROM release_joins
+                WHERE (left_digest = ? AND right_digest = ?) OR (left_digest = ? AND right_digest = ?)
+                """,
+                (left_digest, right_digest, right_digest, left_digest),
+            ).fetchone()
+        if row is None:
+            return None
+        found = dict(row)
+        found["evidence"] = json.loads(found["evidence"])
+        return found
 
     def release_notices(self) -> list[dict[str, Any]]:
         with self._lock:

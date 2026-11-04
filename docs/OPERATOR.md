@@ -25,10 +25,12 @@ python3 -m odsp.operator release-supersede --policy OPERATOR_POLICY --evidence-r
   --scope movement.logistics --digest sha256:...
 python3 -m odsp.operator release-recall --policy OPERATOR_POLICY --evidence-root ROOT \
   --scope movement.logistics
+python3 -m odsp.operator release-join --policy OPERATOR_POLICY --evidence-root ROOT \
+  --left sha256:... --right sha256:... --evidence sha256:...
 ```
 
 `review-view` is a static localhost file. It has no resolve control. Resolution stays on `review-resolve`.
 
-`release-seal`, `release-attest`, and `release-activate` each require their own grant on the authenticated principal: `operator.release_seal`, `operator.release_attest`, or `operator.release_activate`. The payload's `agent_id`, `owner`, and principal fields are ignored. `sealed_by` is the policy principal. A model policy cannot carry these grants. The body must include an observation envelope that references a member, and `unresolved_uncertainty` must name every envelope field that is `UNRESOLVED`. `authorizes_equipment` must be false. A release confers no equipment authority. `release-supersede` and `release-recall` require `operator.release_supersede`. Supersede notifies holders found through the provenance graph. Notifications are store records. They are not email and they do not open a network connection. A session pinned to the old digest is refused on its next read and is not upgraded.
+`release-seal`, `release-attest`, and `release-activate` each require their own grant on the authenticated principal: `operator.release_seal`, `operator.release_attest`, or `operator.release_activate`. The payload's `agent_id`, `owner`, and principal fields are ignored. `sealed_by` is the policy principal. A model policy cannot carry these grants. The body must include an observation envelope that references a member, and `unresolved_uncertainty` must name every envelope field that is `UNRESOLVED`. `authorizes_equipment` must be false. A release confers no equipment authority. `release-supersede` and `release-recall` require `operator.release_supersede`. Supersede notifies holders found through the provenance graph. Notifications are store records. They are not email and they do not open a network connection. A session pinned to the old digest is refused on its next read and is not upgraded. `release-join` requires `operator.release_join`. Without an authorized mapping the join is `UNRESOLVED`. The two release digests stay distinct.
 
 A claimed run marked `recovery_hold` is not resumed by `run_submit`.

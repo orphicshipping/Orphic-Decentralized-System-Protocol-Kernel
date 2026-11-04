@@ -446,6 +446,66 @@ def recall(store: Store, *, scope: str, actor: str) -> dict[str, Any]:
     )
 
 
+def authorize_join(
+    store: Store,
+    *,
+    left_digest: str,
+    right_digest: str,
+    evidence: list[str],
+    actor: str,
+) -> dict[str, Any]:
+    if left_digest == right_digest:
+        raise Refusal(INVALID_ARGUMENT, "A join does not collapse two identities into one.")
+    left = store.get_release(left_digest)
+    right = store.get_release(right_digest)
+    if left is None or right is None or left["scope"] == right["scope"]:
+        raise Refusal(RELEASE_UNSEALED, "A join needs two sealed releases in different scopes.")
+    if not evidence:
+        raise Refusal(RELEASE_EVIDENCE, "A join mapping needs evidence digests.")
+    for digest in evidence:
+        if store.artifact_row(digest) is None and _stage(store, digest) is None:
+            raise Refusal(RELEASE_EVIDENCE, "Join evidence is not retained.")
+    store.audit(
+        principal_id=actor,
+        kind="release",
+        tool="operator.release_join",
+        code=None,
+        subject_digest=left_digest,
+        detail={"phase": "join", "right": right_digest, "evidence": evidence},
+    )
+    store.put_join(left_digest=left_digest, right_digest=right_digest, evidence=list(evidence), actor=actor)
+    return {
+        "status": "authorized",
+        "left": left_digest,
+        "right": right_digest,
+        "evidence": list(evidence),
+        "identities_collapsed": False,
+        "authorizes_equipment": False,
+    }
+
+
+def join_releases(store: Store, *, left_digest: str, right_digest: str) -> dict[str, Any]:
+    if left_digest == right_digest:
+        raise Refusal(INVALID_ARGUMENT, "A join does not collapse two identities into one.")
+    mapping = store.find_join(left_digest, right_digest)
+    if mapping is None:
+        return {
+            "status": "UNRESOLVED",
+            "left": left_digest,
+            "right": right_digest,
+            "identities_collapsed": False,
+            "authorizes_equipment": False,
+        }
+    return {
+        "status": "joined",
+        "left": mapping["left_digest"],
+        "right": mapping["right_digest"],
+        "evidence": mapping["evidence"],
+        "identities_collapsed": False,
+        "authorizes_equipment": False,
+    }
+
+
 def stale_envelope(row: dict[str, Any]) -> dict[str, object]:
     return {
         "release_id": row["release_id"],

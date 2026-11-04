@@ -196,6 +196,16 @@ Reason: a member digest is part of the release. A session that read that member 
 
 Reversibility: the notice table can later feed a transport. This decision does not open one.
 
+## D22. A cross-scope join is UNRESOLVED without an authorized mapping
+
+Decision: `join_releases` returns `UNRESOLVED` unless an operator with `operator.release_join` has recorded a mapping that carries retained evidence digests. The two release digests are both returned. They are not collapsed into one identity. `authorizes_equipment` stays false. The model surface has no join tool.
+
+Alternatives: merge the scopes when the member digests match; or let the model authorize the mapping.
+
+Reason: shared fixture bytes are not an identity. A join is an operator decision with evidence.
+
+Reversibility: a later view can read the mapping. It still must not collapse the digests.
+
 ## D16. Bubblewrap is an optional argv, not the instrument sandbox
 
 Decision: `ProcessPolicy` can build a `bwrap --unshare-all` argument list. `resolve` still reports `sandbox: pivot_root`. If `bwrap` is absent, bubblewrap mode raises `bubblewrap_missing`.

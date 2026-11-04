@@ -122,6 +122,13 @@ def main(argv: list[str] | None = None) -> int:
     release_recall.add_argument("--evidence-root", required=True)
     release_recall.add_argument("--scope", required=True)
 
+    release_join = sub.add_parser("release-join")
+    release_join.add_argument("--policy", required=True)
+    release_join.add_argument("--evidence-root", required=True)
+    release_join.add_argument("--left", required=True)
+    release_join.add_argument("--right", required=True)
+    release_join.add_argument("--evidence", action="append", required=True)
+
     args = parser.parse_args(argv)
     if args.command == "transport-status":
         json.dump(stream_transport_status(), sys.stdout)
@@ -298,6 +305,21 @@ def main(argv: list[str] | None = None) -> int:
             from odsp.release import recall
 
             receipt = recall(store, scope=args.scope, actor=policy.principal_id)
+            json.dump(receipt, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.command == "release-join":
+            if not policy.has("operator.release_join"):
+                raise Refusal(MISSING_GRANT, "The authenticated principal cannot authorize a join.")
+            from odsp.release import authorize_join
+
+            receipt = authorize_join(
+                store,
+                left_digest=args.left,
+                right_digest=args.right,
+                evidence=list(args.evidence),
+                actor=policy.principal_id,
+            )
             json.dump(receipt, sys.stdout)
             sys.stdout.write("\n")
             return 0

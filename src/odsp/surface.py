@@ -38,6 +38,7 @@ OPERATOR_GRANTS = frozenset(
         "operator.release_attest",
         "operator.release_activate",
         "operator.release_supersede",
+        "operator.release_join",
         "stage.evidence",
         "stage.admit",
         "stage.representation",
