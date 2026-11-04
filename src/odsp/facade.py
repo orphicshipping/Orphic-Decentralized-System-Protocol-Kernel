@@ -421,6 +421,7 @@ class Facade:
         if mode == "replay":
             row = self.store.get_run(attempt_key)
             return self._run_view(row, replay=True)
+        executed = False
         try:
             produced = run_instrument(
                 instrument_source(body["instrument_id"]),
@@ -429,6 +430,7 @@ class Facade:
                 entry=pin.entry,
                 pyproj_prefix=prefix,
             )
+            executed = True
             result = accept_result(produced, body=body, captures=captures)
             result_digest = digest_of(result)
             self._audit_required(
@@ -457,6 +459,18 @@ class Facade:
             )
             raise Refusal(OUTCOME_UNKNOWN, "The run was dispatched and its outcome is unknown.")
         except Refusal as refusal:
+            # The instrument already ran. A busy store is not a retry: releasing
+            # the claim would execute it again, and store_busy would tell the
+            # model that a retry is safe. Uncertain outcomes stay held.
+            if executed and refusal.code == STORE_BUSY:
+                self.store.finish_run(
+                    attempt_key=attempt_key,
+                    created_at=claim_at or "",
+                    status="failed",
+                    result_digest=None,
+                    detail={"code": OUTCOME_UNKNOWN},
+                )
+                raise Refusal(OUTCOME_UNKNOWN, "The run was dispatched and its outcome is unknown.") from refusal
             if refusal.code == ISOLATION_UNAVAILABLE or refusal.code == JOURNAL_UNAVAILABLE:
                 self.store.release_run(attempt_key=attempt_key, created_at=claim_at or "")
             else:

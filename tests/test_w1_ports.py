@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import sqlite3
+
+import odsp.facade as facade_module
 from odsp.canonical import digest_of
-from odsp.instruments.covariance import validate_capture
+from odsp.instruments.covariance import RESULT_SCHEMA, validate_capture
 from odsp.pilot_records import validate_run_structure
 from odsp.process_policy import ProcessPolicy, ProcessPolicyHeld
 from odsp.registry import default_registry
@@ -177,3 +180,151 @@ class W1PortTest(OdspTest):
         finally:
             facade_module.run_instrument = original
         validate_run_structure(_run())
+
+    def _admitted_run(self):
+        world = self.world()
+        evidence_id = world.store.retain_observation(CAPTURE, operator_id="operator.local")["digest"]
+        created = world.facade.call(
+            "plan_create",
+            {
+                "instrument_id": "physical.covariance_propagate@1.0.1",
+                "evidence_ids": [evidence_id],
+                "parameters": {"model": "identity"},
+            },
+        )
+        self.operator_for(world).facade.admit_plan(created["plan_id"], created["digest"])
+        return world, created
+
+    def _fake_result(self, job: dict) -> dict:
+        station = job["capture"]["stations"][0]
+        return {
+            "schema": RESULT_SCHEMA,
+            "instrument_id": job["instrument_id"],
+            "model": job["parameters"]["model"],
+            "input_digest": job["input_digest"],
+            "stations": [
+                {
+                    "station_id": station["station_id"],
+                    "mean_m": list(station["mean_m"]),
+                    "covariance_m2": station["covariance_m2"],
+                }
+            ],
+        }
+
+    def test_a_busy_store_before_the_instrument_is_store_busy(self) -> None:
+        world, created = self._admitted_run()
+        calls = {"n": 0}
+        original_run = facade_module.run_instrument
+        original_append = world.store._append_jsonl
+
+        def fake(*_args, **_kwargs):
+            calls["n"] += 1
+            raise AssertionError("the instrument must not run")
+
+        def fail_append(_event: dict) -> int:
+            err = sqlite3.OperationalError("interrupted")
+            err.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise err
+
+        facade_module.run_instrument = fake  # type: ignore[assignment]
+        world.store._append_jsonl = fail_append  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Exception) as caught:
+                world.facade.call(
+                    "run_submit",
+                    {"plan_id": created["plan_id"], "attempt_key": "busy-before"},
+                )
+        finally:
+            facade_module.run_instrument = original_run
+            world.store._append_jsonl = original_append  # type: ignore[method-assign]
+        self.assertEqual(caught.exception.code, "store_busy")
+        self.assertFalse(caught.exception.final)
+        self.assertEqual(calls["n"], 0)
+        self.assertIsNone(world.store.get_run("busy-before"))
+
+    def test_a_busy_store_after_the_instrument_is_outcome_unknown_and_is_not_rerun(self) -> None:
+        world, created = self._admitted_run()
+        calls = {"n": 0}
+        original_run = facade_module.run_instrument
+        original_append = world.store._append_jsonl
+
+        def fake(_source, job, **_kwargs):
+            calls["n"] += 1
+            return self._fake_result(job)
+
+        def fail_retain(event: dict) -> int:
+            if event.get("detail", {}).get("phase") == "before_retain":
+                err = sqlite3.OperationalError("interrupted")
+                err.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                raise err
+            return original_append(event)
+
+        facade_module.run_instrument = fake  # type: ignore[assignment]
+        world.store._append_jsonl = fail_retain  # type: ignore[method-assign]
+        try:
+            self.assert_refusal(
+                world.facade,
+                "run_submit",
+                {"plan_id": created["plan_id"], "attempt_key": "busy-after"},
+                "outcome_unknown",
+            )
+            held = world.store.get_run("busy-after")
+            assert held is not None
+            self.assertEqual(held["status"], "failed")
+            self.assert_refusal(
+                world.facade,
+                "run_submit",
+                {"plan_id": created["plan_id"], "attempt_key": "busy-after"},
+                "worker_failed",
+            )
+        finally:
+            facade_module.run_instrument = original_run
+            world.store._append_jsonl = original_append  # type: ignore[method-assign]
+        self.assertEqual(calls["n"], 1)
+
+    def test_a_real_lock_after_the_instrument_is_outcome_unknown_and_is_not_rerun(self) -> None:
+        world, created = self._admitted_run()
+        calls = {"n": 0}
+        world.store._db.execute("PRAGMA busy_timeout = 200")
+        holder = sqlite3.connect(world.store.db_path, isolation_level=None)
+        holder.execute("PRAGMA busy_timeout = 0")
+        original_run = facade_module.run_instrument
+        real_audit = world.store.audit
+
+        def fake(_source, job, **_kwargs):
+            calls["n"] += 1
+            holder.execute("BEGIN IMMEDIATE")
+            return self._fake_result(job)
+
+        def audit(**kwargs):
+            try:
+                return real_audit(**kwargs)
+            finally:
+                if holder.in_transaction:
+                    holder.execute("ROLLBACK")
+
+        facade_module.run_instrument = fake  # type: ignore[assignment]
+        world.store.audit = audit  # type: ignore[method-assign]
+        try:
+            self.assert_refusal(
+                world.facade,
+                "run_submit",
+                {"plan_id": created["plan_id"], "attempt_key": "locked-after"},
+                "outcome_unknown",
+            )
+            held = world.store.get_run("locked-after")
+            assert held is not None
+            self.assertEqual(held["status"], "failed")
+            self.assert_refusal(
+                world.facade,
+                "run_submit",
+                {"plan_id": created["plan_id"], "attempt_key": "locked-after"},
+                "worker_failed",
+            )
+        finally:
+            facade_module.run_instrument = original_run
+            world.store.audit = real_audit  # type: ignore[method-assign]
+            if holder.in_transaction:
+                holder.execute("ROLLBACK")
+            holder.close()
+        self.assertEqual(calls["n"], 1)
