@@ -1210,7 +1210,12 @@ class Store:
                 return digest
             offset: int | None = None
             prior_anchor: bytes | None = None
+            previous = destination.with_name(destination.name + ".previous")
+            had_previous = destination.is_file()
+            if had_previous:
+                os.replace(destination, previous)
             try:
+                os.replace(temporary, destination)
                 self._db.execute("BEGIN IMMEDIATE")
                 offset, prior_anchor = self._record_audit(
                     principal_id=actor,
@@ -1226,12 +1231,15 @@ class Store:
                 if offset is not None:
                     self._truncate_jsonl(offset)
                     self._restore_anchor(prior_anchor)
+                if destination.is_file():
+                    destination.unlink()
+                if had_previous:
+                    os.replace(previous, destination)
                 if temporary.exists():
                     temporary.unlink()
                 raise JournalError("audit journal write failed") from exc
-            # Replace only after the audit commits, so a failed journal write
-            # cannot delete a checkpoint this call would have overwritten.
-            os.replace(temporary, destination)
+            if had_previous:
+                previous.unlink()
             return digest
 
     @staticmethod

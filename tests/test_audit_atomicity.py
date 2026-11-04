@@ -343,3 +343,43 @@ class AuditAtomicityTest(OdspTest):
             [first],
         )
         self.assertTrue(model.store.journal_consistent())
+        self.assertFalse(archive.with_name(archive.name + ".previous").exists())
+
+    def test_hold_does_not_audit_a_missed_update(self) -> None:
+        model = self.world(grants=["capabilities.list"])
+        plan = "sha256:" + "22" * 32
+        model.store.claim_run(attempt_key="row-hold", plan_digest=plan, principal_id="model.survey")
+        model.store._db.execute(
+            "CREATE TRIGGER skip_hold BEFORE UPDATE ON runs "
+            "WHEN NEW.status = 'recovery_hold' BEGIN SELECT RAISE(IGNORE); END"
+        )
+        with self.assertRaises(Refusal) as caught:
+            model.store.hold_for_recovery("row-hold", actor="operator.duty")
+        self.assertEqual(caught.exception.code, RECOVERY_HOLD)
+        self.assertEqual(model.store.get_run("row-hold")["status"], "claimed")
+        self.assertFalse(any(event["detail"].get("phase") == "before_hold" for event in model.store.audit_events()))
+
+    def test_a_checkpoint_commit_failure_after_replace_restores_the_archive(self) -> None:
+        model = self.world(grants=["operator.checkpoint"])
+        archive = model.root / "checkpoint.tar"
+        first = model.store.write_checkpoint(archive, actor="operator.duty")
+        previous = archive.read_bytes()
+
+        def fail_commit(self: Store) -> None:
+            raise OSError("commit failed")
+
+        model.store._commit_audit = fail_commit.__get__(model.store, Store)  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(JournalError):
+                model.store.write_checkpoint(archive, actor="operator.duty")
+        finally:
+            del model.store._commit_audit
+        self.assertEqual(archive.read_bytes(), previous)
+        self.assertEqual(sha256_digest(archive.read_bytes()), first)
+        self.assertFalse(archive.with_name(archive.name + ".partial").exists())
+        self.assertFalse(archive.with_name(archive.name + ".previous").exists())
+        self.assertEqual(
+            [event["subject_digest"] for event in model.store.audit_events() if event["tool"] == "operator.checkpoint"],
+            [first],
+        )
+        self.assertTrue(model.store.journal_consistent())

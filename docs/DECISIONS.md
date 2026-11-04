@@ -166,7 +166,7 @@ Alternatives: leave the old id on the new bytes.
 
 Reason: a source change without a version bump hides the pin change.
 
-## D19. An operator state change and its audit commit together
+## D20. An operator state change and its audit commit together
 
 Decision: `admit`, `retain`, `review-resolve`, `decide`, `checkpoint`, recovery release, and recovery abandon write the state change and the audit event in one SQLite transaction. The journal append happens before commit. A failure of either rolls both back. Checkpoint bytes are published only after the audit record is ready, and are removed if that commit fails. A repeated admit of the same plan is one admission row.
 
