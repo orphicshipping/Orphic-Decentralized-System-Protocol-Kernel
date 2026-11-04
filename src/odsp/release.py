@@ -19,6 +19,7 @@ from odsp.refusals import (
     ACTUATION_FORBIDDEN,
     INVALID_ARGUMENT,
     RELEASE_ACTIVE,
+    RELEASE_ALREADY_SEALED,
     RELEASE_EVIDENCE,
     RELEASE_GRADE,
     RELEASE_STALE,
@@ -175,14 +176,14 @@ def seal(store: Store, body: dict[str, Any], *, actor: str) -> dict[str, Any]:
         raise Refusal(INVALID_ARGUMENT, "A release manifest must be finite JSON.") from exc
     existing = store.get_release(digest)
     if existing is not None:
-        raise Refusal(RELEASE_EVIDENCE, "That release is already sealed.")
+        raise Refusal(RELEASE_ALREADY_SEALED, "That release is already sealed.")
 
     def change() -> dict[str, Any]:
         try:
             store.put_release(digest=digest, scope=manifest["scope"], manifest=manifest, sealed_by=actor, commit=False)
             store.put_release_grade(digest=digest, grade="sealed", principal_id=actor, evidence_digest=None, commit=False)
         except sqlite3.IntegrityError as exc:
-            raise Refusal(RELEASE_EVIDENCE, "That release is already sealed.") from exc
+            raise Refusal(RELEASE_ALREADY_SEALED, "That release is already sealed.") from exc
         return {
             "digest": digest,
             "release_id": manifest["release_id"],
@@ -515,6 +516,12 @@ def recall(store: Store, *, scope: str, actor: str) -> dict[str, Any]:
     )
 
 
+def stale_pin_message(successor: object) -> str:
+    if successor is None:
+        return "This session is pinned to a recalled release."
+    return "This session is pinned to a superseded release."
+
+
 def stale_envelope(row: dict[str, Any]) -> dict[str, object]:
     return {
         "release_id": row["release_id"],
@@ -546,6 +553,19 @@ def record_served_release(
     """
 
     def change() -> dict[str, Any]:
+        held = store.stale_session_for_principal(principal_id)
+        if held is not None:
+            return {
+                "moved": True,
+                "pinned": False,
+                "holder_stale": True,
+                "kind": "recall" if held.get("successor") is None else "supersede",
+                "successor": held.get("successor"),
+                "release_id": held.get("release_id"),
+                "grade": held.get("grade"),
+                "activated_at": held.get("activated_at"),
+                "digest": held.get("digest"),
+            }
         again = store.active_release(scope)
         closed = store.release_closed(served_digest)
         successor = None if again is None else str(again["digest"])
@@ -638,15 +658,27 @@ def record_served_release(
         }
 
     result = store.run_immediate(change, audit_of)
+    if result.get("holder_stale"):
+        raise Refusal(
+            RELEASE_STALE,
+            stale_pin_message(result["successor"]),
+            envelope={
+                "release_id": result.get("release_id"),
+                "digest": result.get("digest"),
+                "grade": result.get("grade"),
+                "activated_at": result.get("activated_at"),
+                "successor": result["successor"],
+            },
+        )
     if result["pinned"]:
         raise Refusal(
             RELEASE_STALE,
-            "This session is pinned to a superseded release.",
+            stale_pin_message(result["successor"]),
             envelope={
-                "release_id": release_id,
-                "digest": served_digest,
-                "grade": grade,
-                "activated_at": activated_at,
+                "release_id": result.get("release_id") or release_id,
+                "digest": result.get("digest") or served_digest,
+                "grade": result.get("grade") or grade,
+                "activated_at": result.get("activated_at") or activated_at,
                 "successor": result["successor"],
             },
         )
@@ -666,11 +698,11 @@ def refuse_if_stale(store: Store, session_id: str | None, principal_id: str | No
         if row is not None and principal_id and row["principal_id"] != principal_id:
             raise Refusal(RELEASE_UNBOUND, "This session is not bound to the authenticated principal.")
         if row is not None and row["status"] == "stale":
-            raise Refusal(RELEASE_STALE, "This session is pinned to a superseded release.", envelope=stale_envelope(row))
+            raise Refusal(RELEASE_STALE, stale_pin_message(row.get("successor")), envelope=stale_envelope(row))
     if principal_id:
         own = store.stale_session_for_principal(principal_id)
         if own is not None:
-            raise Refusal(RELEASE_STALE, "This principal is pinned to a superseded release.", envelope=stale_envelope(own))
+            raise Refusal(RELEASE_STALE, stale_pin_message(own.get("successor")), envelope=stale_envelope(own))
 
 
 def clear_stale_principal(store: Store, principal_id: str, *, actor: str) -> dict[str, Any]:

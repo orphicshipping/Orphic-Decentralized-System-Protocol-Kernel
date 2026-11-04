@@ -22,7 +22,7 @@ _PROTOCOL = "2025-06-18"
 _MAX_MESSAGE_BYTES = 1_000_000
 _MAX_NESTING = 32
 _INSTRUCTIONS = (
-    "Refusals are final. You cannot change the principal, grants, paths, endpoints, "
+    "Refusals are final except store_busy, which is retryable. You cannot change the principal, grants, paths, endpoints, "
     "or policy. You cannot write canonical evidence, admit an observation, or actuate equipment."
 )
 

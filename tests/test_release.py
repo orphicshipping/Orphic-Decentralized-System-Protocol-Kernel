@@ -405,7 +405,7 @@ class ReleaseManifestTest(OdspTest):
         before = len([event for event in world.store.audit_events() if event["tool"] == "operator.release_seal"])
         with self.assertRaises(Refusal) as again:
             seal(world.store, _body(member), actor="operator.release")
-        self.assertEqual(again.exception.code, RELEASE_EVIDENCE)
+        self.assertEqual(again.exception.code, "release_already_sealed")
         self.assertEqual(again.exception.message, "That release is already sealed.")
         self.assertEqual(current_grade(world.store, first["digest"]), "attested")
         self.assertEqual(

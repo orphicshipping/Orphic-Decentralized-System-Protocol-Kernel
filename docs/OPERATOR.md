@@ -31,7 +31,7 @@ python3 -m odsp.operator release-recall --policy OPERATOR_POLICY --evidence-root
 
 ## Seal, attest, and activate
 
-`release-seal`, `release-attest`, and `release-activate` each require their own grant on the authenticated principal: `operator.release_seal`, `operator.release_attest`, or `operator.release_activate`. The payload's `agent_id`, `owner`, and principal fields are ignored. `sealed_by` is the policy principal. A model policy cannot carry these grants. The body must include an observation envelope that references a member, and `unresolved_uncertainty` must name every envelope field that is `UNRESOLVED`. `authorizes_equipment` must be false. A release confers no equipment authority. A repeated seal or attest is a refusal, exit 2, and writes no audit row. A recalled or superseded release cannot be attested.
+`release-seal`, `release-attest`, and `release-activate` each require their own grant on the authenticated principal: `operator.release_seal`, `operator.release_attest`, or `operator.release_activate`. The payload's `agent_id`, `owner`, and principal fields are ignored. `sealed_by` is the policy principal. A model policy cannot carry these grants. The body must include an observation envelope that references a member, and `unresolved_uncertainty` must name every envelope field that is `UNRESOLVED`. `authorizes_equipment` must be false. A release confers no equipment authority. A repeated seal is `release_already_sealed`, exit 2, and writes no audit row. A repeated attest is a refusal, exit 2, and writes no audit row. A recalled or superseded release cannot be attested.
 
 ## Supersede and recall
 
