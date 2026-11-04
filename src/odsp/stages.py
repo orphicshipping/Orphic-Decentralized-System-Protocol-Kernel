@@ -36,6 +36,18 @@ GRANTS = {
 }
 COMPUTATION_SCHEMA = "odsp.computation_result.v1"
 _FORBIDDEN_AS = frozenset({"evidence", "admitted_state"})
+# Pilot src/ciw/services.py admit(), odsp-pilot-extract 34361b98.
+_PIN_FIELDS = frozenset({"checkout", "python", "python_executable", "provider_revision", "pin", "repository", "configuration"})
+_IDENTITY_FIELDS = frozenset({"owner", "principal", "agent_id"})
+
+
+def refuse_control_fields(body: dict[str, Any]) -> None:
+    """A stage record cannot select a pin or name a principal. The host supplies identity."""
+    names = set(body)
+    if _PIN_FIELDS & names:
+        raise Refusal(INVALID_ARGUMENT, "A stage record cannot select a checkout or a pin.")
+    if _IDENTITY_FIELDS & names:
+        raise Refusal(INVALID_ARGUMENT, "A stage record cannot name a principal. The host supplies identity.")
 
 
 def prepare_stage(
@@ -54,6 +66,7 @@ def prepare_stage(
         raise Refusal(INVALID_ARGUMENT, "entity_id is required.")
     if not isinstance(body, dict) or body.get("record_type") != stage:
         raise Refusal(STAGE_FORBIDDEN, "Stage record_type does not match the stage being retained.")
+    refuse_control_fields(body)
     if body.get("record_type") in {"computation", "result"} and stage in _FORBIDDEN_AS:
         raise Refusal(STAGE_FORBIDDEN, "A computation result cannot be retained as evidence or admitted state.")
     if stage == "decision":
