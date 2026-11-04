@@ -22,7 +22,7 @@ Workstreams W1–W9 branch from `6b1060757418264df195bd458639c49395ef31df`. Rece
 | C2 capability map | `88b457d` | `capabilities_list` | ten families, status taken from the file | 2026-11-04 |
 | C3 coordinator | `892355c` | `tests/test_coordinator.py` | SQLite fencing, outbox resume, Postgres behind ODSP_POSTGRES_DSN | 2026-11-04 |
 | C4 intake | `38f5a4e` | `tests/test_intake.py` | canonical parse, freshness hold, drift quarantine | 2026-11-04 |
-| C5 GaugeLink | `75574c7` | `tests/test_gaugelink.py` | journal and simulator; live device BLOCKED | 2026-11-04 |
+| C5 GaugeLink | `75574c7` | `tests/test_gaugelink.py` | journal and simulator; live device BLOCKED. A local NATS pull client is not production transport, so C5 stays BLOCKED. | 2026-11-04 |
 | C6 projection | `ad2cc9c` | `tests/test_projection.py` | example material substitution stays held | 2026-11-04 |
 | C7 panel | `bd32ac0` | `tests/test_panel.py` | map, graph, timeline; reviews are not resolved | 2026-11-04 |
 | Python 3.12.3 suite | `14e270fb5db34db5a1d6ec41ded662daadadc2a6` | `ODSP_PYPROJ_PREFIX=$HOME/.odsp-pin PYTHONPATH=src python3 -W error::ResourceWarning -m unittest discover -s tests -t .` | 139 tests, OK, 1 skipped, 4.077s. The skip is Postgres (`BLOCKED ODSP_POSTGRES_DSN is not set; Postgres is not contacted`). Cantera 3.2.0 is installed for this interpreter, so that test ran. | 2026-11-04 |
