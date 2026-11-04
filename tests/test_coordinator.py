@@ -153,8 +153,6 @@ class CoordinatorTest(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             NatsTransport().publish("bad subject", b"{}")
-        with self.assertRaises(ValueError):
-            NatsTransport().pull("bad subject")
         dsn = os.environ.get("ODSP_POSTGRES_DSN")
         if not dsn:
             self.skipTest("BLOCKED ODSP_POSTGRES_DSN is not set; Postgres is not contacted")
@@ -180,6 +178,25 @@ class CoordinatorTest(unittest.TestCase):
                 drop.commit()
             finally:
                 drop.close()
+
+    def test_pull_refuses_a_bad_subject_before_connecting(self) -> None:
+        from odsp.coordinator import transport
+
+        attempted: list[object] = []
+
+        def refuse(*args: object, **kwargs: object) -> object:
+            attempted.append(args)
+            raise AssertionError("pull opened a socket")
+
+        original = transport.socket.create_connection
+        transport.socket.create_connection = refuse  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(ValueError) as caught:
+                transport.NatsTransport().pull("bad subject")
+            self.assertEqual(str(caught.exception), "invalid nats subject")
+        finally:
+            transport.socket.create_connection = original  # type: ignore[method-assign]
+        self.assertEqual(attempted, [])
 
     def test_nats_pull_reads_a_body_when_a_local_server_is_present(self) -> None:
         from odsp.coordinator.transport import NatsTransport
