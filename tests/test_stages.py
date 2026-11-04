@@ -1,0 +1,54 @@
+# Copyright (C) 2026 Orphic Systems
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+from __future__ import annotations
+
+from odsp.refusals import DECISION_FORBIDDEN, STAGE_FORBIDDEN
+from tests.support import OdspTest
+
+_COMPUTATION = {"schema": "odsp.computation_result.v1", "value": 1}
+_EVIDENCE = {"schema": "odsp.geographic_capture.v1", "capture_type": "geo.metrology"}
+
+
+class StageChainTest(OdspTest):
+    def test_computation_cannot_become_evidence_or_admitted_state_and_decision_is_operator_only(self) -> None:
+        world = self.world(grants=["capabilities.list"])
+        store = world.store
+        for stage in ("evidence", "admitted_state"):
+            with self.assertRaises(Exception) as caught:
+                store.retain_stage(stage, "entity-1", _COMPUTATION, actor="operator.local", operator_id="operator.local")
+            self.assertEqual(getattr(caught.exception, "code", None), STAGE_FORBIDDEN)
+        with self.assertRaises(Exception) as caught:
+            store.retain_stage(
+                "decision",
+                "entity-1",
+                {"schema": "odsp.decision.v1", "choice": "hold"},
+                actor="model.survey",
+                operator_id="operator.local",
+                cited_results=["sha256:" + "ab" * 32],
+                cited_verifications=["sha256:" + "cd" * 32],
+            )
+        self.assertEqual(getattr(caught.exception, "code", None), DECISION_FORBIDDEN)
+        evidence = store.retain_stage("evidence", "entity-1", _EVIDENCE, actor="operator.local", operator_id="operator.local")
+        result = store.retain_stage("result", "entity-1", _COMPUTATION, actor="model.survey", operator_id="operator.local")
+        verification = store.retain_stage(
+            "verification",
+            "entity-1",
+            {"schema": "odsp.verification.v1", "outcome": "held"},
+            actor="operator.local",
+            operator_id="operator.local",
+        )
+        decision = store.retain_stage(
+            "decision",
+            "entity-1",
+            {"schema": "odsp.decision.v1", "choice": "hold"},
+            actor="operator.local",
+            operator_id="operator.local",
+            cited_results=[result["identity"]],
+            cited_verifications=[verification["identity"]],
+        )
+        self.assertNotEqual(evidence["identity"], result["identity"])
+        self.assertEqual(decision["grant"], "operator.decision")
+        events = [event for event in store.audit_events() if event["kind"] == "stage"]
+        self.assertGreaterEqual(len(events), 4)
+        self.assertTrue(all(event["tool"] for event in events))

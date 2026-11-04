@@ -33,6 +33,7 @@ from odsp.refusals import (
     Refusal,
     STORE_UNSAFE,
 )
+from odsp.stages import prepare_stage
 
 _DIGEST = __import__("re").compile(r"^sha256:([0-9a-f]{64})$")
 MAX_ATTEMPTS_PER_PLAN = 8
@@ -197,6 +198,14 @@ class Store:
                 created_at TEXT NOT NULL,
                 resolved_at TEXT
             );
+            CREATE TABLE IF NOT EXISTS stages (
+                identity TEXT PRIMARY KEY,
+                stage TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                grant_name TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS audit (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts TEXT NOT NULL,
@@ -224,6 +233,54 @@ class Store:
         if not match:
             raise Refusal(NOT_FOUND, "No artifact is stored under that id.")
         return match.group(1)
+
+    def retain_stage(
+        self,
+        stage: str,
+        entity_id: str,
+        body: dict[str, Any],
+        *,
+        actor: str,
+        operator_id: str,
+        cited_results: list[str] | None = None,
+        cited_verifications: list[str] | None = None,
+    ) -> dict[str, Any]:
+        prepared = prepare_stage(
+            stage,
+            entity_id,
+            body,
+            actor=actor,
+            operator_id=operator_id,
+            cited_results=cited_results,
+            cited_verifications=cited_verifications,
+        )
+        if stage == "decision":
+            for digest in [*prepared["cited_results"], *prepared["cited_verifications"]]:
+                row = self._db.execute("SELECT stage FROM stages WHERE identity = ?", (digest,)).fetchone()
+                expected = "result" if digest in prepared["cited_results"] else "verification"
+                if row is None or row["stage"] != expected:
+                    raise Refusal(INVALID_ARGUMENT, "A decision citation is not a retained result or verification.")
+        identity = prepared["identity"]
+        raw = prepared.pop("bytes")
+        self._publish_blob(self.hex_digest(identity), raw)
+        created_at = _now()
+        with self._lock:
+            existing = self._db.execute("SELECT identity FROM stages WHERE identity = ?", (identity,)).fetchone()
+            if existing is None:
+                self._db.execute(
+                    "INSERT INTO stages (identity, stage, entity_id, grant_name, actor, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (identity, stage, entity_id, prepared["grant"], actor, created_at),
+                )
+                self._db.commit()
+        self.audit(
+            principal_id=actor,
+            kind="stage",
+            tool=prepared["grant"],
+            code=None,
+            subject_digest=identity,
+            detail={"stage": stage, "entity_id": entity_id},
+        )
+        return {"identity": identity, "stage": stage, "grant": prepared["grant"], "entity_id": entity_id}
 
     def retain_observation(self, payload: Any, *, operator_id: str) -> dict[str, Any]:
         cleaned = validate_observation(payload)
