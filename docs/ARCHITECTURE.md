@@ -73,6 +73,10 @@ Final refusal codes the model must not treat as retryable transport errors:
 | `journal_unavailable` | The audit journal could not be written. The instrument is not started, or a result already computed is not retained. |
 | `attempt_limit` | The plan already has 8 distinct attempt keys. |
 | `internal_error` | An unexpected exception. It is audited as its type name. The model does not receive a traceback. |
+| `release_unsealed` | Attest or activate names a digest that is not a sealed release for that scope. |
+| `release_grade` | A grade skips a step, or activation asks for a grade the digest does not hold. |
+| `release_evidence` | A member or a grade cites a digest that is not retained, or independent verification has no verification record from that principal. |
+| `release_verifier` | The sealing principal attests `independently_verified`. |
 
 ## Companion isolation
 
@@ -107,6 +111,11 @@ python3 -m odsp.operator admit --policy deploy/example-operator-policy.json \
 python3 -m odsp.operator review-resolve --policy POLICY --evidence-root ROOT \
   --review-id sha256:... --outcome accepted --note "checked"
 python3 -m odsp.operator audit --policy POLICY --evidence-root ROOT
+python3 -m odsp.operator release-seal --policy POLICY --evidence-root ROOT --body release.json
+python3 -m odsp.operator release-attest --policy POLICY --evidence-root ROOT \
+  --digest sha256:... --grade attested --evidence sha256:...
+python3 -m odsp.operator release-activate --policy POLICY --evidence-root ROOT \
+  --scope movement.logistics --digest sha256:... --minimum-grade sealed
 scripts/odsp-launch POLICY EVIDENCE_ROOT
 scripts/qualify.sh
 ```
@@ -122,6 +131,23 @@ The evidence root and the launch policy stay outside the model. `deploy/example-
 | 2 Closed MCP surface | Twelve model tools, newline-delimited JSON-RPC at protocol `2025-06-18`, and the reference client. `plan_admit` is operator-only (`odsp.operator admit`) and is not listed. Admission separation is PARTIAL: the loader rejects a policy that mixes `plan.admit` with model grants, and the creating principal cannot admit, but a same-uid process that can read the operator policy can still admit. |
 | 3 Geographic core | PARTIAL. One GNSS slice runs inspect, plan, operator admit, isolated reproject or reconcile, retain, and a held review. Pilot reconciliation uses `pilot_commit` above. Physical and molecular ports are local instruments. |
 | 4 Operator durability | Local checkpoint and recovery are in place. `tests/test_operator_durability.py` restores a checkpoint to the same digest and chain and holds a dead owner in `recovery_hold`. `tests/test_mutation_checks.py` covers recovery release, abandon, and refusal of a release that is not held. The panel is a read-only view. Hosted failover is not provisioned. |
+
+## Release
+
+A release sits at the decision end of the stage chain. It names content-addressed evidence and results that are already retained. It does not create source truth. The manifest records scope, member digests, schema and identity decisions (`resolved` or `UNRESOLVED`), lineage, coverage, known limits, redistribution bounds, the predecessor digest, and the sealing principal. `digest_of` is one sha256 over that canonical manifest. Any field change changes the digest. Grades `sealed` < `attested` < `independently_verified` are rows on the digest, not on the release name. `independently_verified` requires a verification stage from a principal other than the sealer. One activation pointer per scope is what a later read will serve. Seal, attest, and activate are operator commands with separate grants, audited in the hash-chained journal. The model surface has no seal, attest, or activate tool.
+
+Scopes are `movement.logistics`, `market.risk`, and `land.legal`. The first fixture member is a retained `logistics.operational_records` result from an inline catalog. No live endpoint is opened. Release rows live in the evidence store. The coordinator Postgres path is unchanged and stays skipped without `ODSP_POSTGRES_DSN`.
+
+## Journey coverage
+
+| Journey | Coverage |
+|---|---|
+| J1 Durable coordinator, retention, cold restore | Local SQLite coordinator and operator checkpoint. Hosted failover is not provisioned. |
+| J2 Authorized offline intake | Canonical intake on fixtures. Live feeds are not opened. |
+| J3 GaugeLink | Recorded journal and simulator. A live device is BLOCKED. |
+| J4 Cross-domain held projection | The example material substitution stays held. An authorized join between releases is a later change. |
+| J5 Operator panel | Read-only map, graph, and timeline. The page does not resolve reviews. |
+| Release seal, grade, and activation | `tests/test_release.py` seals the logistics fixture, records grades on the digest, and writes one activation pointer per scope. Retrieval stamps, supersession, and joins are later changes. |
 
 ## Owner decisions and steps
 

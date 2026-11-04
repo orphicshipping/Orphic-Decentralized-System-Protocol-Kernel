@@ -1,0 +1,320 @@
+# Copyright (C) 2026 Orphic Systems
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+from __future__ import annotations
+
+import json
+
+from odsp.canonical import digest_of
+from odsp.capability_map import load_families
+from odsp.instruments.logistics_records import read_records
+from odsp.operator import main
+from odsp.policy import PolicyError, load_policy
+from odsp.refusals import CLOSED_SURFACE, RELEASE_EVIDENCE, RELEASE_GRADE, RELEASE_UNSEALED, RELEASE_VERIFIER, Refusal
+from odsp.release import activate, attest, current_grade, manifest_from_body, seal
+from odsp.surface import TOOLS
+from tests.support import OdspTest, write_policy
+
+
+def _catalog() -> dict:
+    return {
+        "schema": "odsp.logistics_fixture.v1",
+        "capture_type": "logistics.operational_records",
+        "source_identity": "fixture-catalog",
+        "subject_class": "asset",
+        "selector": {"kind": "catalog"},
+        "fixture": {
+            "capabilities": {
+                "contract": "capability.catalog.v1",
+                "executionAuthorized": False,
+                "definitions": [{"id": "a", "version": "1"}, {"id": "a", "version": "2"}],
+                "implementations": [{"capabilityId": "a", "capabilityVersion": "1"}],
+            }
+        },
+    }
+
+
+def _body(member: str, *, limits: list[str] | None = None) -> dict:
+    return {
+        "release_id": "caravan.fixture",
+        "scope": "movement.logistics",
+        "members": [{"digest": member, "role": "result"}],
+        "schema_decisions": [{"subject": "shipment", "value": "resolved"}],
+        "identity_decisions": [{"subject": "lot", "value": "UNRESOLVED"}],
+        "lineage": [],
+        "coverage": {"statement": "one fixture catalog", "gaps": ["live feeds"]},
+        "known_limits": ["fixture only"] if limits is None else limits,
+        "rights": {"redistribution": "forbidden", "bounds": "internal"},
+        "agent_id": "model.should.be.ignored",
+        "owner": "payload.owner",
+    }
+
+
+class ReleaseManifestTest(OdspTest):
+    def _member(self) -> str:
+        world = self.world(grants=["capabilities.list"])
+        capture = _catalog()
+        result = read_records(
+            {
+                "instrument_id": "logistics.operational_records@1.0.0",
+                "parameters": {"read": "fixture"},
+                "capture": capture,
+                "input_digest": digest_of(capture),
+            }
+        )
+        return world.store.retain_result(result, principal_id="operator.release")["digest"], world
+
+    def test_one_digest_covers_the_manifest_and_ignores_payload_identity(self) -> None:
+        member, world = self._member()
+        manifest = manifest_from_body(_body(member), actor="operator.release")
+        self.assertEqual(manifest["sealed_by"], "operator.release")
+        self.assertNotIn("agent_id", manifest)
+        self.assertNotIn("owner", manifest)
+        self.assertEqual(manifest["identity_decisions"][0]["value"], "UNRESOLVED")
+        first = seal(world.store, _body(member), actor="operator.release")
+        second = seal(world.store, _body(member, limits=["fixture only", "no live feed"]), actor="operator.release")
+        self.assertNotEqual(first["digest"], second["digest"])
+        self.assertTrue(first["digest"].startswith("sha256:"))
+        events = [event for event in world.store.audit_events() if event["tool"] == "operator.release_seal"]
+        self.assertTrue(events)
+
+    def test_activation_refuses_an_unsealed_release_and_a_low_grade(self) -> None:
+        member, world = self._member()
+        sealed = seal(world.store, _body(member), actor="operator.release")
+        with self.assertRaises(Refusal) as low:
+            activate(
+                world.store,
+                scope="movement.logistics",
+                digest=sealed["digest"],
+                minimum_grade="independently_verified",
+                actor="operator.release",
+            )
+        self.assertEqual(low.exception.code, RELEASE_GRADE)
+        with self.assertRaises(Refusal) as missing:
+            activate(
+                world.store,
+                scope="movement.logistics",
+                digest="sha256:" + "ab" * 32,
+                minimum_grade="sealed",
+                actor="operator.release",
+            )
+        self.assertEqual(missing.exception.code, RELEASE_UNSEALED)
+        pointer = activate(
+            world.store,
+            scope="movement.logistics",
+            digest=sealed["digest"],
+            minimum_grade="sealed",
+            actor="operator.release",
+        )
+        self.assertEqual(pointer["digest"], sealed["digest"])
+        self.assertEqual(pointer["grade"], "sealed")
+        self.assertTrue(pointer["activated_at"])
+
+    def test_independent_verification_is_a_different_principal(self) -> None:
+        member, world = self._member()
+        sealed = seal(world.store, _body(member), actor="operator.release")
+        attested = attest(
+            world.store,
+            digest=sealed["digest"],
+            grade="attested",
+            evidence_digest=member,
+            actor="operator.release",
+        )
+        self.assertEqual(attested["grade"], "attested")
+        with self.assertRaises(Refusal) as same:
+            attest(
+                world.store,
+                digest=sealed["digest"],
+                grade="independently_verified",
+                evidence_digest=member,
+                actor="operator.release",
+            )
+        self.assertEqual(same.exception.code, RELEASE_VERIFIER)
+        verifier = write_policy(
+            world.root,
+            "operator.verify",
+            ["operator.release_attest", "stage.verification"],
+            instruments=["logistics.operational_records@1.0.0"],
+        )
+        policy = load_policy(verifier)
+        identity = world.store.retain_stage(
+            "verification",
+            "caravan-fixture",
+            {"schema": "odsp.stage_body.v1", "record_type": "verification", "note": "separate principal"},
+            actor=policy.principal_id,
+            grants=policy.grants,
+        )["identity"]
+        raised = attest(
+            world.store,
+            digest=sealed["digest"],
+            grade="independently_verified",
+            evidence_digest=identity,
+            actor=policy.principal_id,
+        )
+        self.assertEqual(raised["grade"], "independently_verified")
+
+    def test_cli_seal_requires_the_grant(self) -> None:
+        member, world = self._member()
+        path = world.root / "body.json"
+        path.write_text(json.dumps(_body(member)), encoding="utf-8")
+        denied = write_policy(world.root, "operator.other", ["plan.admit"], instruments=["logistics.operational_records@1.0.0"])
+        code = main(
+            ["release-seal", "--policy", str(denied), "--evidence-root", str(world.store.root), "--body", str(path)]
+        )
+        self.assertEqual(code, 2)
+        allowed = write_policy(
+            world.root,
+            "operator.release",
+            ["operator.release_seal"],
+            instruments=["logistics.operational_records@1.0.0"],
+        )
+        code = main(
+            ["release-seal", "--policy", str(allowed), "--evidence-root", str(world.store.root), "--body", str(path)]
+        )
+        self.assertEqual(code, 0)
+        with self.assertRaises(PolicyError):
+            load_policy(
+                write_policy(
+                    world.root,
+                    "model.survey",
+                    ["capabilities.list", "operator.release_seal"],
+                    instruments=["logistics.operational_records@1.0.0"],
+                )
+            )
+
+    def test_members_grades_and_the_pointer_are_digest_scoped(self) -> None:
+        member, world = self._member()
+        with self.assertRaises(Refusal) as missing:
+            seal(world.store, _body("sha256:" + "cd" * 32), actor="operator.release")
+        self.assertEqual(missing.exception.code, RELEASE_EVIDENCE)
+        self.assertEqual(missing.exception.message, "A release member is not a retained artifact.")
+        first = seal(world.store, _body(member), actor="operator.release")
+        second = seal(world.store, _body(member, limits=["fixture only", "second"]), actor="operator.release")
+        attest(world.store, digest=first["digest"], grade="attested", evidence_digest=member, actor="operator.release")
+        self.assertEqual(current_grade(world.store, first["digest"]), "attested")
+        self.assertEqual(current_grade(world.store, second["digest"]), "sealed")
+        with self.assertRaises(Refusal) as bare:
+            attest(world.store, digest=second["digest"], grade="attested", evidence_digest=None, actor="operator.release")
+        self.assertEqual(bare.exception.message, "A grade cannot be raised without evidence.")
+        activate(
+            world.store,
+            scope="movement.logistics",
+            digest=first["digest"],
+            minimum_grade="sealed",
+            actor="operator.release",
+        )
+        self.assertEqual(world.store.active_release("movement.logistics")["digest"], first["digest"])
+        with self.assertRaises(Refusal) as other_scope:
+            activate(
+                world.store,
+                scope="market.risk",
+                digest=first["digest"],
+                minimum_grade="sealed",
+                actor="operator.release",
+            )
+        self.assertEqual(other_scope.exception.code, RELEASE_UNSEALED)
+        self.assertIsNone(world.store.active_release("market.risk"))
+
+    def test_independent_verification_needs_that_principals_record(self) -> None:
+        member, world = self._member()
+        sealed = seal(world.store, _body(member), actor="operator.release")
+        attest(world.store, digest=sealed["digest"], grade="attested", evidence_digest=member, actor="operator.release")
+        verifier = load_policy(
+            write_policy(
+                world.root,
+                "operator.verify",
+                ["operator.release_attest", "stage.verification"],
+                instruments=["logistics.operational_records@1.0.0"],
+            )
+        )
+        identity = world.store.retain_stage(
+            "verification",
+            "caravan-fixture",
+            {"schema": "odsp.stage_body.v1", "record_type": "verification", "note": "separate principal"},
+            actor=verifier.principal_id,
+            grants=verifier.grants,
+        )["identity"]
+        with self.assertRaises(Refusal) as skipped:
+            attest(
+                world.store,
+                digest=seal(world.store, _body(member, limits=["other digest"]), actor="operator.release")["digest"],
+                grade="independently_verified",
+                evidence_digest=identity,
+                actor=verifier.principal_id,
+            )
+        self.assertEqual(skipped.exception.message, "A grade is raised one step at a time.")
+        with self.assertRaises(Refusal) as unrecorded:
+            attest(
+                world.store,
+                digest=sealed["digest"],
+                grade="independently_verified",
+                evidence_digest=member,
+                actor=verifier.principal_id,
+            )
+        self.assertEqual(
+            unrecorded.exception.message,
+            "Independent verification needs that principal's verification record.",
+        )
+        raised = attest(
+            world.store,
+            digest=sealed["digest"],
+            grade="independently_verified",
+            evidence_digest=identity,
+            actor=verifier.principal_id,
+        )
+        self.assertEqual(raised["grade"], "independently_verified")
+
+    def test_cli_attest_and_activate_require_their_grants(self) -> None:
+        member, world = self._member()
+        sealed = seal(world.store, _body(member), actor="operator.release")
+        seal_only = write_policy(
+            world.root,
+            "operator.release",
+            ["operator.release_seal"],
+            instruments=["logistics.operational_records@1.0.0"],
+        )
+        denied_attest = main(
+            [
+                "release-attest",
+                "--policy",
+                str(seal_only),
+                "--evidence-root",
+                str(world.store.root),
+                "--digest",
+                sealed["digest"],
+                "--grade",
+                "attested",
+                "--evidence",
+                member,
+            ]
+        )
+        self.assertEqual(denied_attest, 2)
+        self.assertEqual(current_grade(world.store, sealed["digest"]), "sealed")
+        denied_activate = main(
+            [
+                "release-activate",
+                "--policy",
+                str(seal_only),
+                "--evidence-root",
+                str(world.store.root),
+                "--scope",
+                "movement.logistics",
+                "--digest",
+                sealed["digest"],
+                "--minimum-grade",
+                "sealed",
+            ]
+        )
+        self.assertEqual(denied_activate, 2)
+        self.assertIsNone(world.store.active_release("movement.logistics"))
+
+    def test_the_model_surface_cannot_seal(self) -> None:
+        world = self.world(grants=["capabilities.list"])
+        for name in ("release_seal", "release_attest", "release_activate"):
+            self.assertNotIn(name, TOOLS)
+            with self.assertRaises(Refusal) as refused:
+                world.facade.call(name, {})
+            self.assertEqual(refused.exception.code, CLOSED_SURFACE)
+        families = load_families()
+        by_id = {item["id"]: item["status"] for family in families["families"] for item in family["capabilities"]}
+        self.assertEqual(by_id["firm.release"], "IMPLEMENTED-LOCAL")

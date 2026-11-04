@@ -4,7 +4,7 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 
 ## Counts
 
-- IMPLEMENTED-LOCAL: 14
+- IMPLEMENTED-LOCAL: 15
 - OUT-OF-SCOPE: 4
 - QUALIFIED: 3
 - SPECIFIED: 6
@@ -66,4 +66,5 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 ### Firm operations
 
 - `firm.operator_decision` — IMPLEMENTED-LOCAL. Evidence: tests/test_stages.py operator.decision grant; a model policy cannot decide. Pilot: `none`.
+- `firm.release` — IMPLEMENTED-LOCAL. Evidence: tests/test_release.py seals the logistics fixture, grades the digest, and writes one activation pointer. Pilot: `none`.
 - `firm.procurement_link` — SPECIFIED. Evidence: docs/PROGRAM_CHARTER.md section 2.10. Pilot: `none`.

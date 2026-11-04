@@ -1,0 +1,201 @@
+# Copyright (C) 2026 Orphic Systems
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""A release is a sealed manifest at the decision end of the stage chain.
+
+It names content-addressed evidence and results that are already retained.
+It does not create source truth. One sha256 digest covers the whole manifest.
+Attestation grades bind to that digest. Serving reads the activation pointer.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from odsp.canonical import digest_of
+from odsp.refusals import (
+    INVALID_ARGUMENT,
+    RELEASE_EVIDENCE,
+    RELEASE_GRADE,
+    RELEASE_UNSEALED,
+    RELEASE_VERIFIER,
+    Refusal,
+)
+from odsp.store import Store
+
+GRADES = ("sealed", "attested", "independently_verified")
+SCOPES = frozenset({"movement.logistics", "market.risk", "land.legal"})
+_IGNORED = frozenset({"agent_id", "owner", "principal", "principal_id", "grants", "sealed_by"})
+_MEMBER_ROLES = frozenset({"evidence", "result", "verification"})
+_DECISIONS = frozenset({"resolved", "UNRESOLVED"})
+
+
+def grade_rank(grade: str) -> int:
+    try:
+        return GRADES.index(grade)
+    except ValueError as exc:
+        raise Refusal(INVALID_ARGUMENT, "Unknown attestation grade.") from exc
+
+
+def _digest(value: object) -> str:
+    if not isinstance(value, str) or not value.startswith("sha256:") or len(value) != 71:
+        raise Refusal(INVALID_ARGUMENT, "A release member needs a sha256 digest.")
+    return value
+
+
+def manifest_from_body(body: dict[str, Any], *, actor: str) -> dict[str, Any]:
+    """Build a manifest. Identity fields in the payload are ignored."""
+    if not isinstance(body, dict):
+        raise Refusal(INVALID_ARGUMENT, "A release body must be an object.")
+    supplied = {key: value for key, value in body.items() if key not in _IGNORED}
+    required = {
+        "release_id",
+        "scope",
+        "members",
+        "schema_decisions",
+        "identity_decisions",
+        "lineage",
+        "coverage",
+        "known_limits",
+        "rights",
+    }
+    if set(supplied) - required - {"predecessor"} or not required <= set(supplied):
+        raise Refusal(INVALID_ARGUMENT, "A release manifest is missing a required field.")
+    if supplied["scope"] not in SCOPES:
+        raise Refusal(INVALID_ARGUMENT, "Release scope is not a known domain.")
+    if not isinstance(supplied["release_id"], str) or not supplied["release_id"]:
+        raise Refusal(INVALID_ARGUMENT, "release_id is empty.")
+    members = supplied["members"]
+    if not isinstance(members, list) or not members:
+        raise Refusal(INVALID_ARGUMENT, "A release needs at least one member digest.")
+    cleaned_members = []
+    for member in members:
+        if not isinstance(member, dict) or set(member) != {"digest", "role"}:
+            raise Refusal(INVALID_ARGUMENT, "A release member needs a digest and a role.")
+        if member["role"] not in _MEMBER_ROLES:
+            raise Refusal(INVALID_ARGUMENT, "A release member role is not evidence, result, or verification.")
+        cleaned_members.append({"digest": _digest(member["digest"]), "role": member["role"]})
+    for name in ("schema_decisions", "identity_decisions"):
+        rows = supplied[name]
+        if not isinstance(rows, list):
+            raise Refusal(INVALID_ARGUMENT, "Identity and schema decisions must be a list.")
+        for row in rows:
+            if not isinstance(row, dict) or set(row) != {"subject", "value"} or row["value"] not in _DECISIONS:
+                raise Refusal(INVALID_ARGUMENT, "A decision value must be resolved or UNRESOLVED.")
+    if not isinstance(supplied["lineage"], list):
+        raise Refusal(INVALID_ARGUMENT, "lineage must be a list.")
+    if not isinstance(supplied["known_limits"], list) or not all(isinstance(item, str) for item in supplied["known_limits"]):
+        raise Refusal(INVALID_ARGUMENT, "known_limits must be a list of strings.")
+    coverage = supplied["coverage"]
+    rights = supplied["rights"]
+    if not isinstance(coverage, dict) or set(coverage) != {"statement", "gaps"}:
+        raise Refusal(INVALID_ARGUMENT, "coverage needs a statement and gaps.")
+    if not isinstance(rights, dict) or set(rights) != {"redistribution", "bounds"}:
+        raise Refusal(INVALID_ARGUMENT, "rights needs redistribution and bounds.")
+    predecessor = supplied.get("predecessor")
+    if predecessor is not None:
+        predecessor = _digest(predecessor)
+    return {
+        "schema": "odsp.release_manifest.v1",
+        "release_id": supplied["release_id"],
+        "scope": supplied["scope"],
+        "members": cleaned_members,
+        "schema_decisions": supplied["schema_decisions"],
+        "identity_decisions": supplied["identity_decisions"],
+        "lineage": supplied["lineage"],
+        "coverage": coverage,
+        "known_limits": list(supplied["known_limits"]),
+        "rights": rights,
+        "predecessor": predecessor,
+        "sealed_by": actor,
+    }
+
+
+def current_grade(store: Store, digest: str) -> str | None:
+    rows = store.release_grade_rows(digest)
+    if not rows:
+        return None
+    return max((row["grade"] for row in rows), key=grade_rank)
+
+
+def seal(store: Store, body: dict[str, Any], *, actor: str) -> dict[str, Any]:
+    manifest = manifest_from_body(body, actor=actor)
+    for member in manifest["members"]:
+        if store.artifact_row(member["digest"]) is None and _stage(store, member["digest"]) is None:
+            raise Refusal(RELEASE_EVIDENCE, "A release member is not a retained artifact.")
+    digest = digest_of(manifest)
+    existing = store.get_release(digest)
+    if existing is None:
+        store.audit(
+            principal_id=actor,
+            kind="release",
+            tool="operator.release_seal",
+            code=None,
+            subject_digest=digest,
+            detail={"phase": "seal", "scope": manifest["scope"], "release_id": manifest["release_id"]},
+        )
+        store.put_release(digest=digest, scope=manifest["scope"], manifest=manifest, sealed_by=actor)
+        store.put_release_grade(digest=digest, grade="sealed", principal_id=actor, evidence_digest=None)
+    return {"digest": digest, "release_id": manifest["release_id"], "grade": "sealed", "scope": manifest["scope"]}
+
+
+def attest(store: Store, *, digest: str, grade: str, evidence_digest: str | None, actor: str) -> dict[str, Any]:
+    record = store.get_release(digest)
+    if record is None:
+        raise Refusal(RELEASE_UNSEALED, "Attestation requires a sealed release.")
+    target = grade_rank(grade)
+    held = current_grade(store, digest)
+    if held is None or target != grade_rank(held) + 1:
+        raise Refusal(RELEASE_GRADE, "A grade is raised one step at a time.")
+    if not evidence_digest:
+        raise Refusal(RELEASE_EVIDENCE, "A grade cannot be raised without evidence.")
+    if grade == "attested":
+        if store.artifact_row(evidence_digest) is None and _stage(store, evidence_digest) is None:
+            raise Refusal(RELEASE_EVIDENCE, "Attestation evidence is not retained.")
+    if grade == "independently_verified":
+        if actor == record["sealed_by"]:
+            raise Refusal(RELEASE_VERIFIER, "Independent verification is a different principal from the sealer.")
+        stage = _stage(store, evidence_digest)
+        if stage is None or stage["stage"] != "verification" or stage["actor"] != actor:
+            raise Refusal(RELEASE_EVIDENCE, "Independent verification needs that principal's verification record.")
+    store.audit(
+        principal_id=actor,
+        kind="release",
+        tool="operator.release_attest",
+        code=None,
+        subject_digest=digest,
+        detail={"phase": "attest", "grade": grade, "evidence_digest": evidence_digest},
+    )
+    store.put_release_grade(digest=digest, grade=grade, principal_id=actor, evidence_digest=evidence_digest)
+    return {"digest": digest, "grade": grade}
+
+
+def activate(store: Store, *, scope: str, digest: str, minimum_grade: str, actor: str) -> dict[str, Any]:
+    if scope not in SCOPES:
+        raise Refusal(INVALID_ARGUMENT, "Release scope is not a known domain.")
+    record = store.get_release(digest)
+    if record is None or record["scope"] != scope:
+        raise Refusal(RELEASE_UNSEALED, "Activation requires a sealed release for that scope.")
+    held = current_grade(store, digest)
+    if held is None or grade_rank(held) < grade_rank(minimum_grade):
+        raise Refusal(RELEASE_GRADE, "Activation requires the release to meet the minimum grade.")
+    store.audit(
+        principal_id=actor,
+        kind="release",
+        tool="operator.release_activate",
+        code=None,
+        subject_digest=digest,
+        detail={"phase": "activate", "scope": scope, "minimum_grade": minimum_grade},
+    )
+    activated_at = store.activate_release(scope=scope, digest=digest, minimum_grade=minimum_grade)
+    return {
+        "scope": scope,
+        "digest": digest,
+        "release_id": record["manifest"]["release_id"],
+        "grade": held,
+        "activated_at": activated_at,
+        "minimum_grade": minimum_grade,
+    }
+
+
+def _stage(store: Store, identity: str) -> dict[str, Any] | None:
+    return store.stage_row(identity)

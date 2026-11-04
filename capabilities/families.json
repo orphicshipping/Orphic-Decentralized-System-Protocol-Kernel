@@ -217,6 +217,12 @@
           "pilot_source": null
         },
         {
+          "id": "firm.release",
+          "status": "IMPLEMENTED-LOCAL",
+          "evidence": "tests/test_release.py seals the logistics fixture, grades the digest, and writes one activation pointer",
+          "pilot_source": null
+        },
+        {
           "id": "firm.procurement_link",
           "status": "SPECIFIED",
           "evidence": "docs/PROGRAM_CHARTER.md section 2.10",

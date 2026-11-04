@@ -218,6 +218,27 @@ class Store:
                 actor TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS releases (
+                digest TEXT PRIMARY KEY,
+                scope TEXT NOT NULL,
+                manifest TEXT NOT NULL,
+                sealed_by TEXT NOT NULL,
+                sealed_at TEXT NOT NULL,
+                predecessor TEXT
+            );
+            CREATE TABLE IF NOT EXISTS release_grades (
+                digest TEXT NOT NULL,
+                grade TEXT NOT NULL,
+                principal_id TEXT NOT NULL,
+                evidence_digest TEXT,
+                recorded_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS release_activation (
+                scope TEXT PRIMARY KEY,
+                digest TEXT NOT NULL,
+                minimum_grade TEXT NOT NULL,
+                activated_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS audit (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts TEXT NOT NULL,
@@ -1088,4 +1109,100 @@ class Store:
             item["detail"] = json.loads(item["detail"])
             events.append(item)
         return events
+
+    def stage_row(self, identity: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT identity, stage, actor FROM stages WHERE identity = ?",
+                (identity,),
+            ).fetchone()
+        return None if row is None else dict(row)
+
+    def put_release(self, *, digest: str, scope: str, manifest: dict[str, Any], sealed_by: str) -> None:
+        with self._lock:
+            self._db.execute(
+                """
+                INSERT INTO releases (digest, scope, manifest, sealed_by, sealed_at, predecessor)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    digest,
+                    scope,
+                    canonical_bytes(manifest).decode("ascii"),
+                    sealed_by,
+                    _now(),
+                    manifest.get("predecessor"),
+                ),
+            )
+            self._db.commit()
+
+    def get_release(self, digest: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT digest, scope, manifest, sealed_by, predecessor FROM releases WHERE digest = ?",
+                (digest,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "digest": row["digest"],
+            "scope": row["scope"],
+            "manifest": json.loads(row["manifest"]),
+            "sealed_by": row["sealed_by"],
+            "predecessor": row["predecessor"],
+        }
+
+    def release_grade_rows(self, digest: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                """
+                SELECT grade, principal_id, evidence_digest, recorded_at
+                FROM release_grades WHERE digest = ? ORDER BY recorded_at, rowid
+                """,
+                (digest,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def put_release_grade(
+        self,
+        *,
+        digest: str,
+        grade: str,
+        principal_id: str,
+        evidence_digest: str | None,
+    ) -> None:
+        with self._lock:
+            self._db.execute(
+                """
+                INSERT INTO release_grades (digest, grade, principal_id, evidence_digest, recorded_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (digest, grade, principal_id, evidence_digest, _now()),
+            )
+            self._db.commit()
+
+    def activate_release(self, *, scope: str, digest: str, minimum_grade: str) -> str:
+        activated_at = _now()
+        with self._lock:
+            self._db.execute(
+                """
+                INSERT INTO release_activation (scope, digest, minimum_grade, activated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(scope) DO UPDATE SET
+                    digest = excluded.digest,
+                    minimum_grade = excluded.minimum_grade,
+                    activated_at = excluded.activated_at
+                """,
+                (scope, digest, minimum_grade, activated_at),
+            )
+            self._db.commit()
+        return activated_at
+
+    def active_release(self, scope: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT scope, digest, minimum_grade, activated_at FROM release_activation WHERE scope = ?",
+                (scope,),
+            ).fetchone()
+        return None if row is None else dict(row)
 
