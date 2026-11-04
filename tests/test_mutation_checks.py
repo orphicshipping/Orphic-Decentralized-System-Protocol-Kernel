@@ -15,7 +15,7 @@ from odsp.operator import main
 from odsp.policy import load_policy
 from odsp.refusals import DECISION_FORBIDDEN, MISSING_GRANT, RECOVERY_HOLD, STORE_UNSAFE, Refusal
 from odsp.stages import prepare_stage
-from odsp.store import Store
+from odsp.store import JournalError, Store
 from tests.support import CAPTURE, OdspTest
 
 
@@ -35,24 +35,23 @@ class MutationCheckTest(OdspTest):
         self.assertEqual(missing.exception.code, MISSING_GRANT)
         self.assertEqual(model.store.get_review(review["review_id"], "model.survey")["status"], "pending")
 
-        order: list[str] = []
         store = model.store
-        original_audit = store.audit
-        original_resolve = store.resolve_review
+        original_record = store._record_audit
 
-        def audit(*args, **kwargs):
-            order.append("audit")
-            return original_audit(*args, **kwargs)
+        def fail_review(**kwargs):
+            if kwargs.get("tool") == "operator.review_resolve":
+                raise OSError("injected")
+            return original_record(**kwargs)
 
-        def resolve(*args, **kwargs):
-            order.append("resolve")
-            return original_resolve(*args, **kwargs)
-
-        store.audit = audit  # type: ignore[method-assign]
-        store.resolve_review = resolve  # type: ignore[method-assign]
+        store._record_audit = fail_review  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Exception):
+                operator.facade.resolve_review(review["review_id"], "accepted", "operator decision")
+        finally:
+            store._record_audit = original_record  # type: ignore[method-assign]
+        self.assertEqual(model.store.get_review(review["review_id"], "model.survey")["status"], "pending")
         receipt = operator.facade.resolve_review(review["review_id"], "accepted", "operator decision")
         self.assertEqual(receipt["status"], "accepted")
-        self.assertEqual(order, ["audit", "resolve"])
         event = [item for item in store.audit_events() if item["detail"].get("phase") == "before_resolve"][-1]
         self.assertEqual(event["principal_id"], "operator.duty")
         self.assertNotEqual(event["principal_id"], "operator.local")
@@ -203,18 +202,32 @@ class MutationCheckTest(OdspTest):
         world = self.world("operator.duty", grants=["operator.recover"])
         plan = "sha256:" + "cd" * 32
         world.store.claim_run(attempt_key="hold-me", plan_digest=plan, principal_id="model.survey")
-        seen: list[str] = []
-        original = world.store.audit
+        original = world.store._append_jsonl
 
-        def audit(*args, **kwargs):
-            row = world.store.get_run("hold-me")
-            seen.append(row["status"] if row is not None else "")
-            return original(*args, **kwargs)
+        def fail(_event: dict) -> int:
+            raise OSError("disk full")
 
-        world.store.audit = audit  # type: ignore[method-assign]
+        world.store._append_jsonl = fail  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(JournalError):
+                world.store.hold_for_recovery("hold-me", actor="operator.duty")
+        finally:
+            world.store._append_jsonl = original  # type: ignore[method-assign]
+        self.assertEqual(world.store.get_run("hold-me")["status"], "claimed")
+        self.assertFalse(any(item["detail"].get("phase") == "before_hold" for item in world.store.audit_events()))
+        world.store._db.execute(
+            "CREATE TRIGGER deny_hold BEFORE UPDATE ON runs "
+            "WHEN NEW.status = 'recovery_hold' BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        try:
+            with self.assertRaises(Exception):
+                world.store.hold_for_recovery("hold-me", actor="operator.duty")
+        finally:
+            world.store._db.execute("DROP TRIGGER deny_hold")
+        self.assertEqual(world.store.get_run("hold-me")["status"], "claimed")
+        self.assertFalse(any(item["detail"].get("phase") == "before_hold" for item in world.store.audit_events()))
         held = world.store.hold_for_recovery("hold-me", actor="operator.duty")
         self.assertEqual(held["owner"], "operator.duty")
-        self.assertEqual(seen, ["claimed"])
         self.assertEqual(world.store.get_run("hold-me")["status"], "recovery_hold")
         world.store.claim_run(attempt_key="hold-cli", plan_digest=plan, principal_id="model.survey")
         code = main(

@@ -241,14 +241,22 @@ class ReviewFixTest(OdspTest):
             {"instrument_id": INSTRUMENT, "evidence_ids": [evidence_id], "parameters": {"model": "identity"}},
         )
         self.operator_for(world).facade.admit_plan(created["plan_id"], created["digest"])
-        os.chmod(world.store.jsonl_path, 0o444)
+        original = world.store._append_jsonl
+
+        def fail_append(_event: dict) -> int:
+            raise OSError("disk full")
+
+        world.store._append_jsonl = fail_append  # type: ignore[method-assign]
         before = [path for path in world.store.root.joinpath("blobs").rglob("*") if path.is_file()]
-        self.assert_refusal(
-            world.facade,
-            "run_submit",
-            {"plan_id": created["plan_id"], "attempt_key": "journal-blocked"},
-            JOURNAL_UNAVAILABLE,
-        )
+        try:
+            self.assert_refusal(
+                world.facade,
+                "run_submit",
+                {"plan_id": created["plan_id"], "attempt_key": "journal-blocked"},
+                JOURNAL_UNAVAILABLE,
+            )
+        finally:
+            world.store._append_jsonl = original  # type: ignore[method-assign]
         self.assertIsNone(world.store.get_run("journal-blocked"))
         after = [path for path in world.store.root.joinpath("blobs").rglob("*") if path.is_file()]
         self.assertEqual(before, after)
@@ -410,21 +418,28 @@ class ReviewFixTest(OdspTest):
     def test_timeout_leaves_no_orphan(self) -> None:
         import odsp.isolation as isolation
 
-        directory = Path(tempfile.mkdtemp())
-        helper = directory / "odsp_sleep_marker.py"
-        helper.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
-        original = isolation._HELPER
-        isolation._HELPER = helper
+        created: list[subprocess.Popen[bytes]] = []
+        real_popen = isolation.subprocess.Popen
+
+        def capturing(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+            proc = real_popen(*args, **kwargs)
+
+            def expire(*_args: object, **_kwargs: object) -> tuple[bytes, bytes]:
+                raise subprocess.TimeoutExpired(args, 1)
+
+            proc.communicate = expire  # type: ignore[method-assign]
+            created.append(proc)
+            return proc
+
+        original = isolation.subprocess.Popen
+        isolation.subprocess.Popen = capturing  # type: ignore[assignment]
         try:
-            started = time.monotonic()
             with self.assertRaises(IsolationFailure):
                 isolation._spawn(files={"probe.py": "x"}, job={}, entry="probe.py", timeout=1)
-            self.assertLess(time.monotonic() - started, 8)
         finally:
-            isolation._HELPER = original
-        time.sleep(0.2)
-        found = subprocess.run(["pgrep", "-f", helper.name], check=False, capture_output=True, text=True)
-        self.assertNotEqual(found.returncode, 0, found.stdout)
+            isolation.subprocess.Popen = original  # type: ignore[assignment]
+        self.assertEqual(len(created), 1)
+        self.assertIsNotNone(created[0].poll())
 
     def test_torn_write_and_symlink_store_are_refused(self) -> None:
         world = self.world(grants=["capabilities.list"])

@@ -166,6 +166,16 @@ Alternatives: leave the old id on the new bytes.
 
 Reason: a source change without a version bump hides the pin change.
 
+## D20. An operator state change and its audit commit together
+
+Decision: `admit`, `retain`, `review-resolve`, `decide`, `checkpoint`, recovery release, and recovery abandon write the state change and the audit event in one SQLite transaction. The journal append happens before commit. A failure of either rolls both back. The checkpoint tar is built inside the cleanup path, so a failure while building it removes `.partial`. The checkpoint file is replaced only after that commit. A failure before the commit deletes the partial and leaves the previous archive. If the replace fails after the commit, the archive is restored only from a `.previous` this call created, and that backup is removed. A `.previous` left by an earlier crash is not copied over the current archive. Known limit: a publish failure after the commit leaves the checkpoint audit row for a digest that was not published. Restore a file only when its digest matches that row. The output path is chosen by the caller, so opening the store does not look for `.previous`. If the process dies after the archive is renamed to `.previous` and before the partial takes its place, the operator moves `.previous` back onto the archive path. A repeated admit of the same plan is one admission row.
+
+Alternatives: commit the admission, then write the audit; or write the audit first and leave it if the admission insert fails.
+
+Reason: a committed admission with a failed command is an outcome the caller was told did not happen. An audit row without the admission is a record of an event that is not in the store.
+
+Reversibility: the same transaction can later include the coordinator job row. This decision does not join those databases.
+
 ## D16. Bubblewrap is an optional argv, not the instrument sandbox
 
 Decision: `ProcessPolicy` can build a `bwrap --unshare-all` argument list. `resolve` still reports `sandbox: pivot_root`. If `bwrap` is absent, bubblewrap mode raises `bubblewrap_missing`.

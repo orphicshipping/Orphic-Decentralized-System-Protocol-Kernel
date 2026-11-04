@@ -22,7 +22,7 @@ Operator command `python -m odsp.operator retain` validates a geographic metrolo
 
 Results of an admitted run are stored the same way, bound to the principal that created the plan. Another principal with read grants can see host observations and cannot see those results.
 
-Blobs are write-once. Admissions, runs, refusals, and reviews are appended to SQLite and to `journal/audit.jsonl`. Review state lives in the journal. Resolving a review is an operator command, not an MCP tool.
+Blobs are write-once. Admissions, runs, refusals, and reviews are appended to SQLite and to `journal/audit.jsonl`. An operator state change and its audit event commit in one transaction: admit, retain, review resolve, decide, checkpoint, recovery release, and recovery abandon. A journal failure rolls the state change back, and a state-change failure leaves no audit event. Review state lives in the journal. Resolving a review is an operator command, not an MCP tool. A failed admit does not leave a plan that a retry could treat as a second admission.
 
 ## The one capture and the one instrument
 
@@ -126,8 +126,8 @@ The evidence root and the launch policy stay outside the model. `deploy/example-
 ## Owner decisions and steps
 
 1. CI is blocked on the owner. GitHub Actions fails with `startup_failure` at the account. `.woodpecker.yml` is the self-hosted path and stays idle until the owner runs a Woodpecker server and a GitHub OAuth app (`WOODPECKER_GITHUB_CLIENT`, `WOODPECKER_GITHUB_SECRET`).
-2. The operator uid on this host is root. Keep `plan.admit` on a principal that does not create the plans. The sample split is `model.survey` (MCP) and `operator.admit` (`odsp.operator admit`). Self-admission is refused, and a policy that mixes `plan.admit` with a model grant is refused. PARTIAL: a same-uid shell that can read `deploy/example-operator-policy.json` can still admit.
-3. Seccomp for the companion is BLOCKED until there is a reviewed syscall allowlist for this CPython build.
+2. Separate OS identities are BLOCKED. This host's operator uid is root, and a same-privilege process that can write a policy file can call `odsp.operator`. That is not an MCP-only bypass. Prerequisite: root on the host that stores the operator policy, an operator account whose home and policy are mode `0700`, and a model uid that cannot read them. `scripts/install-operator-uid.sh` exits unless that root step is run. Do not treat the sample split (`model.survey` for MCP, `operator.admit` for `odsp.operator admit`) as a completed uid boundary. Self-admission is refused, and a policy that mixes `plan.admit` with a model grant is refused.
+3. Seccomp is BLOCKED. `docs/SECCOMP_DRAFT.txt` is an unapplied strace draft. Prerequisite: a reviewed syscall allowlist for this CPython build, applied by root. Do not load the draft into the companion.
 4. The GSC local-frame commit is an owner input. `orphicsystems/Notations-FrameMapper-RunTime` at `056dd42cce3131d772273aa41ad232e79ac3e729` supplies `tools/ciw-rs` only.
 5. GaugeLink live OPC UA / SensorThings stays BLOCKED pending a named, authorized device.
 6. PlanetScale and hosted failover stay SPECIFIED. Nothing is provisioned.

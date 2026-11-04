@@ -15,7 +15,7 @@ from odsp.panel import stage_rows, views
 from odsp.instruments.covariance import CaptureRejected
 from odsp.policy import PolicyError, load_policy
 from odsp.refusals import MISSING_GRANT, Refusal
-from odsp.store import Store
+from odsp.store import JournalError, Store
 from odsp.transport_stub import stream_transport_status
 
 
@@ -97,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         json.dump(stream_transport_status(), sys.stdout)
         sys.stdout.write("\n")
         return 0
+    store = None
     try:
         policy = load_policy(Path(args.policy))
         store = Store(Path(args.evidence_root))
@@ -113,19 +114,7 @@ def main(argv: list[str] | None = None) -> int:
             if not policy.has("operator.retain"):
                 raise Refusal(MISSING_GRANT, "The authenticated principal cannot retain evidence.")
             payload = json.loads(Path(args.payload).read_text(encoding="utf-8"))
-            from odsp.canonical import canonical_bytes, sha256_digest
-            from odsp.records import validate_observation
-
-            digest = sha256_digest(canonical_bytes(validate_observation(payload)))
-            store.audit(
-                principal_id=policy.principal_id,
-                kind="retain",
-                tool="operator.retain",
-                code=None,
-                subject_digest=digest,
-                detail={"kind": "observation", "phase": "before_retain"},
-            )
-            receipt = store.retain_observation(payload, operator_id=policy.principal_id)
+            receipt = store.retain_observation(payload, operator_id=policy.principal_id, audit=True)
             json.dump({"evidence_id": receipt["digest"], "kind": "observation"}, sys.stdout)
             sys.stdout.write("\n")
             return 0
@@ -157,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "checkpoint":
             if not policy.has("operator.checkpoint"):
                 raise Refusal(MISSING_GRANT, "The authenticated principal cannot write a checkpoint.")
-            digest = store.write_checkpoint(Path(args.output))
+            digest = store.write_checkpoint(Path(args.output), actor=policy.principal_id)
             json.dump({"checkpoint_digest": digest}, sys.stdout)
             sys.stdout.write("\n")
             return 0
@@ -216,9 +205,12 @@ def main(argv: list[str] | None = None) -> int:
             for event in store.audit_events():
                 sys.stdout.write(json.dumps(event, sort_keys=True) + "\n")
             return 0
-    except (PolicyError, CaptureRejected, Refusal, json.JSONDecodeError, OSError) as exc:
+    except (PolicyError, CaptureRejected, Refusal, JournalError, json.JSONDecodeError, OSError) as exc:
         sys.stderr.write(f"odsp-operator: {exc}\n")
         return 2
+    finally:
+        if store is not None:
+            store.close()
     return 2
 
 
