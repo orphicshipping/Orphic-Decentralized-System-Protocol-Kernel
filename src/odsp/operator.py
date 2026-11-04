@@ -325,7 +325,10 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write("odsp-operator: store_busy: The store is busy. Retry the request.\n")
             return 2
         raise
-    except (PolicyError, CaptureRejected, Refusal, JournalError, json.JSONDecodeError, OSError) as exc:
+    except Refusal as exc:
+        sys.stderr.write(f"odsp-operator: {exc.code}: {exc}\n")
+        return 2
+    except (PolicyError, CaptureRejected, JournalError, json.JSONDecodeError, OSError) as exc:
         sys.stderr.write(f"odsp-operator: {exc}\n")
         return 2
     finally:
