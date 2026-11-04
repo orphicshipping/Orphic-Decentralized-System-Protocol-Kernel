@@ -279,14 +279,6 @@ class Facade:
         if plan["instrument_id"] not in self.policy.instruments:
             raise Refusal(MISSING_GRANT, "The bound principal does not hold that instrument.")
         receipt = self.store.admit_plan(plan_id, admitted_by=self.policy.principal_id)
-        self.store.audit(
-            principal_id=self.policy.principal_id,
-            kind="admission",
-            tool="operator.admit",
-            code=None,
-            subject_digest=plan_id,
-            detail={"replay": receipt["replay"], "admitted_by": receipt["admitted_by"]},
-        )
         return {
             "plan_id": plan_id,
             "digest": plan_id,
@@ -530,15 +522,7 @@ class Facade:
         owner = self.store.review_owner(review_id)
         if owner == actor:
             raise Refusal(MISSING_GRANT, "A principal cannot resolve its own review.")
-        self.store.audit(
-            principal_id=actor,
-            kind="review",
-            tool="operator.review_resolve",
-            code=None,
-            subject_digest=owner,
-            detail={"review_id": review_id, "phase": "before_resolve", "outcome": outcome},
-        )
-        return self.store.resolve_review(review_id, outcome=outcome, note=note)
+        return self.store.resolve_review(review_id, outcome=outcome, note=note, actor=actor)
 
     def _bound_capture(self, evidence_id: str, capture_type: str | None = None) -> dict[str, Any]:
         expected = capture_type or CAPTURE_TYPE

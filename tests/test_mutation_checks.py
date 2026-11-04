@@ -35,24 +35,23 @@ class MutationCheckTest(OdspTest):
         self.assertEqual(missing.exception.code, MISSING_GRANT)
         self.assertEqual(model.store.get_review(review["review_id"], "model.survey")["status"], "pending")
 
-        order: list[str] = []
         store = model.store
-        original_audit = store.audit
-        original_resolve = store.resolve_review
+        original_record = store._record_audit
 
-        def audit(*args, **kwargs):
-            order.append("audit")
-            return original_audit(*args, **kwargs)
+        def fail_review(**kwargs):
+            if kwargs.get("tool") == "operator.review_resolve":
+                raise OSError("injected")
+            return original_record(**kwargs)
 
-        def resolve(*args, **kwargs):
-            order.append("resolve")
-            return original_resolve(*args, **kwargs)
-
-        store.audit = audit  # type: ignore[method-assign]
-        store.resolve_review = resolve  # type: ignore[method-assign]
+        store._record_audit = fail_review  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Exception):
+                operator.facade.resolve_review(review["review_id"], "accepted", "operator decision")
+        finally:
+            store._record_audit = original_record  # type: ignore[method-assign]
+        self.assertEqual(model.store.get_review(review["review_id"], "model.survey")["status"], "pending")
         receipt = operator.facade.resolve_review(review["review_id"], "accepted", "operator decision")
         self.assertEqual(receipt["status"], "accepted")
-        self.assertEqual(order, ["audit", "resolve"])
         event = [item for item in store.audit_events() if item["detail"].get("phase") == "before_resolve"][-1]
         self.assertEqual(event["principal_id"], "operator.duty")
         self.assertNotEqual(event["principal_id"], "operator.local")

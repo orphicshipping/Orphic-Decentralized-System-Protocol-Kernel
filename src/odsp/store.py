@@ -282,27 +282,29 @@ class Store:
                     raise Refusal(INVALID_ARGUMENT, "A decision citation is not a retained result or verification.")
         identity = prepared["identity"]
         raw = prepared.pop("bytes")
-        self.audit(
-            principal_id=actor,
-            kind="stage",
-            tool=prepared["grant"],
-            code=None,
-            subject_digest=identity,
-            detail={"stage": stage, "entity_id": entity_id, "phase": "before_retain"},
-        )
         self._publish_blob(self.hex_digest(identity), raw)
         created_at = _now()
-        with self._lock:
+
+        def change() -> dict[str, Any]:
             existing = self._db.execute("SELECT identity FROM stages WHERE identity = ?", (identity,)).fetchone()
             if existing is None:
                 self._db.execute(
                     "INSERT INTO stages (identity, stage, entity_id, grant_name, actor, created_at) VALUES (?, ?, ?, ?, ?, ?)",
                     (identity, stage, entity_id, prepared["grant"], actor, created_at),
                 )
-                self._db.commit()
-        return {"identity": identity, "stage": stage, "grant": prepared["grant"], "entity_id": entity_id}
+            return {"identity": identity, "stage": stage, "grant": prepared["grant"], "entity_id": entity_id}
 
-    def retain_observation(self, payload: Any, *, operator_id: str) -> dict[str, Any]:
+        return self._commit_with_audit(
+            change,
+            principal_id=actor,
+            kind="stage",
+            tool=prepared["grant"],
+            code=None,
+            subject_digest=identity,
+            detail_of=lambda _receipt: {"stage": stage, "entity_id": entity_id, "phase": "before_retain"},
+        )
+
+    def retain_observation(self, payload: Any, *, operator_id: str, audit: bool = False) -> dict[str, Any]:
         cleaned = validate_observation(payload)
         body = canonical_bytes(cleaned)
         digest = sha256_digest(body)
@@ -314,6 +316,7 @@ class Store:
             capture_type=cleaned["capture_type"],
             bound_principal=None,
             retained_by=operator_id,
+            audit_principal=operator_id if audit else None,
         )
 
     def retain_result(self, result: dict[str, Any], *, principal_id: str) -> dict[str, Any]:
@@ -339,6 +342,7 @@ class Store:
         capture_type: str | None,
         bound_principal: str | None,
         retained_by: str,
+        audit_principal: str | None = None,
     ) -> dict[str, Any]:
         self._publish_blob(self.hex_digest(digest), body)
         retained_at = _now()
@@ -349,8 +353,13 @@ class Store:
             "retained_by": retained_by,
             "retained_at": retained_at,
         }
-        with self._lock:
-            row = self._db.execute("SELECT digest, retained_at, retained_by, kind FROM artifacts WHERE digest = ?", (digest,)).fetchone()
+
+        def change() -> dict[str, Any]:
+            row = self._db.execute(
+                "SELECT digest, retained_at, retained_by, kind FROM artifacts WHERE digest = ?",
+                (digest,),
+            ).fetchone()
+            stored = dict(receipt)
             if row is None:
                 self._db.execute(
                     """
@@ -359,13 +368,32 @@ class Store:
                     """,
                     (digest, kind, schema, capture_type, bound_principal, retained_by, retained_at, len(body)),
                 )
-                self._write_receipt(digest, receipt)
-                self._db.commit()
+                self._write_receipt(digest, stored)
             else:
-                receipt["retained_at"] = row["retained_at"]
-                receipt["retained_by"] = row["retained_by"]
-                receipt["kind"] = row["kind"]
-        return {"digest": digest, "kind": kind, "receipt": receipt}
+                stored["retained_at"] = row["retained_at"]
+                stored["retained_by"] = row["retained_by"]
+                stored["kind"] = row["kind"]
+            return {"digest": digest, "kind": kind, "receipt": stored}
+
+        if audit_principal is None:
+            with self._lock:
+                self._db.execute("BEGIN IMMEDIATE")
+                try:
+                    result = change()
+                    self._db.commit()
+                except Exception:
+                    self._db.rollback()
+                    raise
+            return result
+        return self._commit_with_audit(
+            change,
+            principal_id=audit_principal,
+            kind="retain",
+            tool="operator.retain",
+            code=None,
+            subject_digest=digest,
+            detail_of=lambda _receipt: {"kind": kind, "phase": "before_retain"},
+        )
 
     def _write_receipt(self, digest: str, receipt: dict[str, Any]) -> None:
         path = self.receipt_path(digest)
@@ -474,8 +502,11 @@ class Store:
         return row
 
     def admit_plan(self, digest: str, *, admitted_by: str) -> dict[str, Any]:
-        with self._lock:
-            plan = self.get_plan(digest)
+        plan = self.get_plan(digest)
+        principal_id = str(plan["principal_id"])
+        instrument_id = str(plan["instrument_id"])
+
+        def change() -> dict[str, Any]:
             existing = self._db.execute("SELECT * FROM admissions WHERE plan_digest = ?", (digest,)).fetchone()
             if existing is None:
                 admitted_at = _now()
@@ -484,22 +515,32 @@ class Store:
                     (digest, admitted_by, admitted_at),
                 )
                 self._db.execute("UPDATE plans SET status = 'admitted' WHERE digest = ?", (digest,))
-                self._db.commit()
+                actor = admitted_by
                 replay = False
             else:
                 admitted_at = existing["admitted_at"]
-                admitted_by = existing["admitted_by"]
+                actor = existing["admitted_by"]
                 replay = True
-        return {
-            "plan_id": digest,
-            "digest": digest,
-            "status": "admitted",
-            "admitted_by": admitted_by,
-            "admitted_at": admitted_at,
-            "replay": replay,
-            "principal_id": plan["principal_id"],
-            "instrument_id": plan["instrument_id"],
-        }
+            return {
+                "plan_id": digest,
+                "digest": digest,
+                "status": "admitted",
+                "admitted_by": actor,
+                "admitted_at": admitted_at,
+                "replay": replay,
+                "principal_id": principal_id,
+                "instrument_id": instrument_id,
+            }
+
+        return self._commit_with_audit(
+            change,
+            principal_id=admitted_by,
+            kind="admission",
+            tool="operator.admit",
+            code=None,
+            subject_digest=digest,
+            detail_of=lambda receipt: {"replay": receipt["replay"], "admitted_by": receipt["admitted_by"]},
+        )
 
     def is_admitted(self, digest: str) -> bool:
         with self._lock:
@@ -689,10 +730,12 @@ class Store:
             "resolved_at": row["resolved_at"],
         }
 
-    def resolve_review(self, review_id: str, *, outcome: str, note: str) -> dict[str, Any]:
+    def resolve_review(self, review_id: str, *, outcome: str, note: str, actor: str) -> dict[str, Any]:
         if outcome not in {"accepted", "rejected"}:
             raise Refusal(INVALID_ARGUMENT, "Review outcome is not accepted or rejected.")
-        with self._lock:
+        owner = self.review_owner(review_id)
+
+        def change() -> dict[str, Any]:
             row = self._db.execute("SELECT * FROM reviews WHERE review_id = ?", (review_id,)).fetchone()
             if row is None:
                 raise Refusal(NOT_FOUND, "No review is stored under that id.")
@@ -703,9 +746,18 @@ class Store:
                 "UPDATE reviews SET status = ?, outcome_note = ?, resolved_at = ? WHERE review_id = ?",
                 (outcome, note, resolved_at, review_id),
             )
-            self._db.commit()
             row = self._db.execute("SELECT * FROM reviews WHERE review_id = ?", (review_id,)).fetchone()
-        return self._review_dict(row)
+            return self._review_dict(row)
+
+        return self._commit_with_audit(
+            change,
+            principal_id=actor,
+            kind="review",
+            tool="operator.review_resolve",
+            code=None,
+            subject_digest=owner,
+            detail_of=lambda _receipt: {"review_id": review_id, "phase": "before_resolve", "outcome": outcome},
+        )
 
     @staticmethod
     def _review_dict(row: sqlite3.Row) -> dict[str, Any]:
@@ -720,6 +772,49 @@ class Store:
             "resolved_at": row["resolved_at"],
         }
 
+    def _commit_with_audit(
+        self,
+        change: Any,
+        *,
+        principal_id: str,
+        kind: str,
+        tool: str | None,
+        code: str | None,
+        subject_digest: str | None,
+        detail_of: Any,
+    ) -> Any:
+        """Run a state change and its audit event in one transaction.
+
+        The state change is not committed if the journal write fails, and the
+        audit row is not committed if the state change fails.
+        """
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            offset: int | None = None
+            prior_anchor: bytes | None = None
+            started_audit = False
+            try:
+                result = change()
+                started_audit = True
+                offset, prior_anchor = self._record_audit(
+                    principal_id=principal_id,
+                    kind=kind,
+                    tool=tool,
+                    code=code,
+                    subject_digest=subject_digest,
+                    detail=detail_of(result),
+                )
+                self._commit_audit()
+                return result
+            except Exception as exc:
+                self._db.rollback()
+                if offset is not None:
+                    self._truncate_jsonl(offset)
+                    self._restore_anchor(prior_anchor)
+                if started_audit:
+                    raise JournalError("audit journal write failed") from exc
+                raise
+
     def audit(
         self,
         *,
@@ -730,46 +825,66 @@ class Store:
         subject_digest: str | None,
         detail: dict[str, Any],
     ) -> None:
-        ts = _now()
-        encoded = canonical_bytes(detail).decode("ascii")
-        offset: int | None = None
-        prior_anchor: bytes | None = None
         with self._lock:
+            offset: int | None = None
+            prior_anchor: bytes | None = None
             try:
                 self._db.execute("BEGIN IMMEDIATE")
-                cursor = self._db.execute(
-                    """
-                    INSERT INTO audit (ts, principal_id, kind, tool, code, subject_digest, detail)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (ts, principal_id, kind, tool, code, subject_digest, encoded),
+                offset, prior_anchor = self._record_audit(
+                    principal_id=principal_id,
+                    kind=kind,
+                    tool=tool,
+                    code=code,
+                    subject_digest=subject_digest,
+                    detail=detail,
                 )
-                seq = cursor.lastrowid
-                previous = self._head_hash()
-                event = link_event(
-                    {
-                        "seq": seq,
-                        "ts": ts,
-                        "principal_id": principal_id,
-                        "kind": kind,
-                        "tool": tool,
-                        "code": code,
-                        "subject_digest": subject_digest,
-                        "detail": detail,
-                    },
-                    previous,
-                )
-                prior_anchor = self._anchor_bytes()
-                offset = self._append_jsonl(event)
-                self._write_anchor(event["record_hash"], int(seq))
                 self._commit_audit()
             except Exception as exc:
                 self._db.rollback()
                 if offset is not None:
                     self._truncate_jsonl(offset)
-                if offset is not None:
                     self._restore_anchor(prior_anchor)
                 raise JournalError("audit journal write failed") from exc
+
+    def _record_audit(
+        self,
+        *,
+        principal_id: str,
+        kind: str,
+        tool: str | None,
+        code: str | None,
+        subject_digest: str | None,
+        detail: dict[str, Any],
+    ) -> tuple[int, bytes | None]:
+        """Append one audit row. The caller owns the open transaction."""
+        encoded = canonical_bytes(detail).decode("ascii")
+        ts = _now()
+        cursor = self._db.execute(
+            """
+            INSERT INTO audit (ts, principal_id, kind, tool, code, subject_digest, detail)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (ts, principal_id, kind, tool, code, subject_digest, encoded),
+        )
+        seq = cursor.lastrowid
+        previous = self._head_hash()
+        event = link_event(
+            {
+                "seq": seq,
+                "ts": ts,
+                "principal_id": principal_id,
+                "kind": kind,
+                "tool": tool,
+                "code": code,
+                "subject_digest": subject_digest,
+                "detail": detail,
+            },
+            previous,
+        )
+        prior_anchor = self._anchor_bytes()
+        offset = self._append_jsonl(event)
+        self._write_anchor(event["record_hash"], int(seq))
+        return offset, prior_anchor
 
     def _commit_audit(self) -> None:
         self._db.commit()
@@ -1011,21 +1126,24 @@ class Store:
                 raise Refusal(NOT_FOUND, "No run is stored under that attempt key.")
             if row["status"] != "recovery_hold":
                 raise Refusal(RECOVERY_HOLD, "Only a held run can be released.")
-            stamp = _claim_stamp()
-            self.audit(
-                principal_id=actor,
-                kind="run",
-                tool="operator.recover",
-                code=None,
-                subject_digest=None,
-                detail={"attempt_key": attempt_key, "phase": "before_release"},
-            )
+        stamp = _claim_stamp()
+
+        def change() -> dict[str, Any]:
             self._db.execute(
                 "UPDATE runs SET status = 'claimed', created_at = ?, detail = ?, principal_id = ? WHERE attempt_key = ? AND status = 'recovery_hold'",
                 (stamp, canonical_bytes(_claim_detail()).decode("ascii"), actor, attempt_key),
             )
-            self._db.commit()
-        return {"attempt_key": attempt_key, "status": "claimed", "owner": actor}
+            return {"attempt_key": attempt_key, "status": "claimed", "owner": actor}
+
+        return self._commit_with_audit(
+            change,
+            principal_id=actor,
+            kind="run",
+            tool="operator.recover",
+            code=None,
+            subject_digest=None,
+            detail_of=lambda _receipt: {"attempt_key": attempt_key, "phase": "before_release"},
+        )
 
     def abandon_recovery(self, attempt_key: str, *, actor: str) -> dict[str, Any]:
         with self._lock:
@@ -1034,31 +1152,65 @@ class Store:
                 raise Refusal(NOT_FOUND, "No run is stored under that attempt key.")
             if row["status"] != "recovery_hold":
                 raise Refusal(RECOVERY_HOLD, "Only a held run can be abandoned.")
-            self.audit(
-                principal_id=actor,
-                kind="run",
-                tool="operator.recover",
-                code="abandoned",
-                subject_digest=None,
-                detail={"attempt_key": attempt_key, "phase": "before_abandon"},
-            )
+
+        def change() -> dict[str, Any]:
             self._db.execute(
                 "UPDATE runs SET status = 'failed', result_digest = NULL WHERE attempt_key = ? AND status = 'recovery_hold'",
                 (attempt_key,),
             )
-            self._db.commit()
-        return {"attempt_key": attempt_key, "status": "failed", "owner": actor}
+            return {"attempt_key": attempt_key, "status": "failed", "owner": actor}
 
-    def write_checkpoint(self, destination: Path) -> str:
+        return self._commit_with_audit(
+            change,
+            principal_id=actor,
+            kind="run",
+            tool="operator.recover",
+            code="abandoned",
+            subject_digest=None,
+            detail_of=lambda _receipt: {"attempt_key": attempt_key, "phase": "before_abandon"},
+        )
+
+    def write_checkpoint(self, destination: Path, *, actor: str | None = None) -> str:
         import tarfile
 
         destination = Path(destination)
+        temporary = destination.with_name(destination.name + ".partial")
         with self._lock:
             self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            with tarfile.open(destination, "w") as archive:
+            with tarfile.open(temporary, "w") as archive:
                 for name in ("blobs", "receipts", "journal"):
                     archive.add(self.root / name, arcname=name)
-        return sha256_digest(destination.read_bytes())
+            digest = sha256_digest(temporary.read_bytes())
+            if actor is None:
+                os.replace(temporary, destination)
+                return digest
+            offset: int | None = None
+            prior_anchor: bytes | None = None
+            replaced = False
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                offset, prior_anchor = self._record_audit(
+                    principal_id=actor,
+                    kind="checkpoint",
+                    tool="operator.checkpoint",
+                    code=None,
+                    subject_digest=digest,
+                    detail={"phase": "checkpoint", "digest": digest},
+                )
+                os.replace(temporary, destination)
+                replaced = True
+                self._commit_audit()
+                return digest
+            except Exception as exc:
+                self._db.rollback()
+                if offset is not None:
+                    self._truncate_jsonl(offset)
+                    self._restore_anchor(prior_anchor)
+                if replaced and destination.is_file():
+                    destination.unlink()
+                if temporary.exists():
+                    temporary.unlink()
+                raise JournalError("audit journal write failed") from exc
 
     @staticmethod
     def restore_checkpoint(archive: Path, root: Path, *, expected_digest: str) -> "Store":

@@ -166,6 +166,16 @@ Alternatives: leave the old id on the new bytes.
 
 Reason: a source change without a version bump hides the pin change.
 
+## D19. An operator state change and its audit commit together
+
+Decision: `admit`, `retain`, `review-resolve`, `decide`, `checkpoint`, recovery release, and recovery abandon write the state change and the audit event in one SQLite transaction. The journal append happens before commit. A failure of either rolls both back. Checkpoint bytes are published only after the audit record is ready, and are removed if that commit fails. A repeated admit of the same plan is one admission row.
+
+Alternatives: commit the admission, then write the audit; or write the audit first and leave it if the admission insert fails.
+
+Reason: a committed admission with a failed command is an outcome the caller was told did not happen. An audit row without the admission is a record of an event that is not in the store.
+
+Reversibility: the same transaction can later include the coordinator job row. This decision does not join those databases.
+
 ## D16. Bubblewrap is an optional argv, not the instrument sandbox
 
 Decision: `ProcessPolicy` can build a `bwrap --unshare-all` argument list. `resolve` still reports `sandbox: pivot_root`. If `bwrap` is absent, bubblewrap mode raises `bubblewrap_missing`.
