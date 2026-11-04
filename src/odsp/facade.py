@@ -46,7 +46,7 @@ from odsp.capability_map import load_families
 from odsp.service_admit import admit_arguments
 from odsp.shape import shape_json
 from odsp.store import JournalError, Store
-from odsp.release import current_grade, refuse_if_stale
+from odsp.release import current_grade, record_served_release, refuse_if_stale
 from odsp.surface import ATTEMPT_KEY_PATTERN, NOTE_PATTERN, PAGE_LIMIT_MAX, READ_TOOLS, TOOLS
 
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -163,32 +163,23 @@ class Facade:
         if record is None:
             return result
         grade = current_grade(self.store, pointer["digest"])
+        session = arguments.get("session") or ""
+        record_served_release(
+            self.store,
+            principal_id=self.policy.principal_id,
+            session_id=session,
+            scope=str(pointer["scope"]),
+            served_digest=str(pointer["digest"]),
+            release_id=str(record["manifest"]["release_id"]),
+            grade=grade or "sealed",
+            activated_at=str(pointer["activated_at"]),
+            members=[str(member["digest"]) for member in record["manifest"]["members"]],
+        )
         stamped = dict(result)
         stamped["release_id"] = record["manifest"]["release_id"]
         stamped["digest"] = pointer["digest"]
         stamped["grade"] = grade
         stamped["activated_at"] = pointer["activated_at"]
-        session = arguments.get("session") or ""
-        self.store.record_release_retrieval(
-            principal_id=self.policy.principal_id,
-            session_id=session,
-            digest=pointer["digest"],
-        )
-        for member in record["manifest"]["members"]:
-            self.store.record_release_retrieval(
-                principal_id=self.policy.principal_id,
-                session_id=session,
-                digest=member["digest"],
-            )
-        if session and self.store.release_session(session) is None:
-            self.store.pin_release_session(
-                session_id=session,
-                principal_id=self.policy.principal_id,
-                digest=pointer["digest"],
-                release_id=record["manifest"]["release_id"],
-                grade=grade or "sealed",
-                activated_at=pointer["activated_at"],
-            )
         return stamped
 
     def _tool_capabilities_list(self, arguments: dict[str, Any]) -> dict[str, Any]:

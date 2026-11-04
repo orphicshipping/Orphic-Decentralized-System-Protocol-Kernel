@@ -10,6 +10,7 @@ Attestation grades bind to that digest. Serving reads the activation pointer.
 from __future__ import annotations
 
 import json
+import sqlite3
 from typing import Any
 
 from odsp.canonical import digest_of
@@ -176,8 +177,11 @@ def seal(store: Store, body: dict[str, Any], *, actor: str) -> dict[str, Any]:
     if existing is None:
 
         def change() -> dict[str, Any]:
-            store.put_release(digest=digest, scope=manifest["scope"], manifest=manifest, sealed_by=actor, commit=False)
-            store.put_release_grade(digest=digest, grade="sealed", principal_id=actor, evidence_digest=None, commit=False)
+            try:
+                store.put_release(digest=digest, scope=manifest["scope"], manifest=manifest, sealed_by=actor, commit=False)
+                store.put_release_grade(digest=digest, grade="sealed", principal_id=actor, evidence_digest=None, commit=False)
+            except sqlite3.IntegrityError as exc:
+                raise Refusal(RELEASE_EVIDENCE, "That release is already sealed.") from exc
             return {
                 "digest": digest,
                 "release_id": manifest["release_id"],
@@ -205,10 +209,16 @@ def seal(store: Store, body: dict[str, Any], *, actor: str) -> dict[str, Any]:
     }
 
 
+def _refuse_closed_release(store: Store, digest: str) -> None:
+    if store.release_closed(digest) in {"recalled", "superseded"}:
+        raise Refusal(RELEASE_ACTIVE, "A recalled or superseded release cannot be attested.")
+
+
 def attest(store: Store, *, digest: str, grade: str, evidence_digest: str | None, actor: str) -> dict[str, Any]:
     record = store.get_release(digest)
     if record is None:
         raise Refusal(RELEASE_UNSEALED, "Attestation requires a sealed release.")
+    _refuse_closed_release(store, digest)
     target = grade_rank(grade)
     held = current_grade(store, digest)
     if held is None or target != grade_rank(held) + 1:
@@ -228,13 +238,17 @@ def attest(store: Store, *, digest: str, grade: str, evidence_digest: str | None
             raise Refusal(RELEASE_EVIDENCE, "Independent verification must name this release digest.")
 
     def change() -> dict[str, Any]:
-        store.put_release_grade(
-            digest=digest,
-            grade=grade,
-            principal_id=actor,
-            evidence_digest=evidence_digest,
-            commit=False,
-        )
+        _refuse_closed_release(store, digest)
+        try:
+            store.put_release_grade(
+                digest=digest,
+                grade=grade,
+                principal_id=actor,
+                evidence_digest=evidence_digest,
+                commit=False,
+            )
+        except sqlite3.IntegrityError as exc:
+            raise Refusal(RELEASE_GRADE, "That grade is already recorded.") from exc
         return {"digest": digest, "grade": grade}
 
     return store._commit_with_audit(
@@ -508,6 +522,92 @@ def stale_envelope(row: dict[str, Any]) -> dict[str, object]:
         "activated_at": row["activated_at"],
         "successor": row["successor"],
     }
+
+
+def record_served_release(
+    store: Store,
+    *,
+    principal_id: str,
+    session_id: str,
+    scope: str,
+    served_digest: str,
+    release_id: str,
+    grade: str,
+    activated_at: str,
+    members: list[str],
+) -> None:
+    """Retrievals and the session pin commit with a fresh read of the pointer.
+
+    D25: a session pinned to a release that has since been superseded is stale.
+    The read is refused and the next read stays refused until an operator clears it.
+    A read with no session id is not pinned.
+    """
+
+    def change() -> dict[str, Any]:
+        again = store.active_release(scope)
+        closed = store.release_closed(served_digest)
+        successor = None if again is None else str(again["digest"])
+        moved = again is None or successor != served_digest or closed is not None
+        store.record_release_retrieval(
+            principal_id=principal_id, session_id=session_id, digest=served_digest, commit=False
+        )
+        for member in members:
+            store.record_release_retrieval(
+                principal_id=principal_id, session_id=session_id, digest=member, commit=False
+            )
+        if session_id and store.release_session(session_id) is None:
+            store.pin_release_session(
+                session_id=session_id,
+                principal_id=principal_id,
+                digest=served_digest,
+                release_id=release_id,
+                grade=grade,
+                activated_at=activated_at,
+                status="stale" if moved else "active",
+                successor=successor if moved else None,
+                commit=False,
+            )
+            if moved:
+                store.put_release_notice(
+                    principal_id=principal_id,
+                    session_id=session_id,
+                    digest=served_digest,
+                    successor=successor,
+                    kind="supersede",
+                    commit=False,
+                )
+        return {"moved": moved, "successor": successor if moved else None}
+
+    def audit_of(result: dict[str, Any]) -> dict[str, Any] | None:
+        if not result["moved"] or not session_id:
+            return None
+        return {
+            "principal_id": principal_id,
+            "kind": "release",
+            "tool": "operator.release_notify",
+            "code": None,
+            "subject_digest": served_digest,
+            "detail": {
+                "phase": "supersede",
+                "holder": principal_id,
+                "session": session_id,
+                "successor": result["successor"],
+            },
+        }
+
+    result = store.run_immediate(change, audit_of)
+    if result["moved"]:
+        raise Refusal(
+            RELEASE_STALE,
+            "This session is pinned to a superseded release.",
+            envelope={
+                "release_id": release_id,
+                "digest": served_digest,
+                "grade": grade,
+                "activated_at": activated_at,
+                "successor": result["successor"],
+            },
+        )
 
 
 def refuse_if_stale(store: Store, session_id: str | None, principal_id: str | None = None) -> None:

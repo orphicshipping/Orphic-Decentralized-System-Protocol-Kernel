@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import json
 from contextlib import redirect_stderr, redirect_stdout
 
 import odsp.facade as facade_mod
@@ -1120,3 +1121,207 @@ class ReleaseServeTest(OdspTest):
         self.assertEqual(release_mod.current_grade(world.store, raised_sealed["digest"]), "independently_verified")
         supersede(world.store, scope="movement.logistics", digest=raised_sealed["digest"], actor="operator.release")
         self.assertEqual(world.store.active_release("movement.logistics")["minimum_grade"], "attested")
+
+    def test_a_supersede_during_the_stamp_pins_the_session_stale(self) -> None:
+        world, member, sealed, *_rest = self._activate()
+        other = Store(world.store.root)
+        moved = self._successor(world, member, sealed)
+        real = world.store.run_immediate
+
+        def wrapped(change, audit_of=None):
+            supersede(other, scope="movement.logistics", digest=moved["digest"], actor="operator.release")
+            return real(change, audit_of)
+
+        world.store.run_immediate = wrapped  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Refusal) as raced:
+                world.facade.call(
+                    "capabilities_list",
+                    {"session": "reader-race", "release_scope": "movement.logistics"},
+                )
+        finally:
+            world.store.run_immediate = real  # type: ignore[method-assign]
+            other.close()
+        self.assertEqual(raced.exception.code, RELEASE_STALE)
+        self.assertEqual(raced.exception.envelope["digest"], sealed["digest"])
+        self.assertEqual(raced.exception.envelope["successor"], moved["digest"])
+        pinned = world.store.release_session("reader-race")
+        assert pinned is not None
+        self.assertEqual(pinned["status"], "stale")
+        self.assertEqual(pinned["digest"], sealed["digest"])
+        self.assertEqual(pinned["successor"], moved["digest"])
+        notices = world.store.release_notices()
+        self.assertIn(("model.survey", "reader-race", sealed["digest"]), {
+            (row["principal_id"], row["session_id"], row["digest"]) for row in notices
+        })
+        self.assertTrue(
+            any(
+                event["tool"] == "operator.release_notify" and event["detail"].get("session") == "reader-race"
+                for event in world.store.audit_events()
+            )
+        )
+        with self.assertRaises(Refusal) as again:
+            world.facade.call("capabilities_list", {"release_scope": "movement.logistics"})
+        self.assertEqual(again.exception.code, RELEASE_STALE)
+        self.assertEqual(again.exception.envelope["successor"], moved["digest"])
+        self.assertEqual(world.store.active_release("movement.logistics")["digest"], moved["digest"])
+
+    def test_a_duplicate_seal_or_attest_is_a_refusal(self) -> None:
+        release_mod_current = release_mod.current_grade
+        world, member = self._member()
+        body = _body(member)
+        other = Store(world.store.root)
+        real = world.store._commit_with_audit
+
+        def seal_first(*args, **kwargs):
+            seal(other, body, actor="operator.release")
+            return real(*args, **kwargs)
+
+        world.store._commit_with_audit = seal_first  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(Refusal) as raced:
+                seal(world.store, body, actor="operator.release")
+        finally:
+            world.store._commit_with_audit = real  # type: ignore[method-assign]
+        self.assertEqual(raced.exception.message, "That release is already sealed.")
+        self.assertEqual(
+            len([event for event in world.store.audit_events() if event["tool"] == "operator.release_seal"]),
+            1,
+        )
+        sealed = world.store.get_release(
+            [event["subject_digest"] for event in world.store.audit_events() if event["tool"] == "operator.release_seal"][0]
+        )
+        assert sealed is not None
+        path = world.root / "body.json"
+        path.write_text(json.dumps(body), encoding="utf-8")
+        policy = write_policy(
+            world.root,
+            "operator.release",
+            ["operator.release_seal", "operator.release_attest"],
+            instruments=["logistics.operational_records@1.0.0"],
+        )
+        real_get = Store.get_release
+
+        def hide_first(self, digest: str):
+            if not hasattr(hide_first, "seen"):
+                hide_first.seen = True  # type: ignore[attr-defined]
+                return None
+            return real_get(self, digest)
+
+        Store.get_release = hide_first  # type: ignore[method-assign]
+        err = io.StringIO()
+        try:
+            with redirect_stderr(err):
+                code = main(
+                    [
+                        "release-seal",
+                        "--policy",
+                        str(policy),
+                        "--evidence-root",
+                        str(world.store.root),
+                        "--body",
+                        str(path),
+                    ]
+                )
+        finally:
+            Store.get_release = real_get  # type: ignore[method-assign]
+        self.assertEqual(code, 2)
+        self.assertIn("already sealed", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+        self.assertEqual(
+            len([event for event in world.store.audit_events() if event["tool"] == "operator.release_seal"]),
+            1,
+        )
+        attest(world.store, digest=sealed["digest"], grade="attested", evidence_digest=member, actor="operator.release")
+        before = len([event for event in world.store.audit_events() if event["tool"] == "operator.release_attest"])
+        other_attest = Store(world.store.root)
+
+        def attest_first(*args, **kwargs):
+            attest(
+                other_attest,
+                digest=sealed["digest"],
+                grade="attested",
+                evidence_digest=member,
+                actor="operator.release",
+            )
+            return real(*args, **kwargs)
+
+        # The first attest already recorded the grade. A second connection racing the same grade
+        # is the loser when its insert starts after that commit.
+        world.store._commit_with_audit = attest_first  # type: ignore[method-assign]
+        release_mod.current_grade = lambda _store, _digest: "sealed"  # type: ignore[assignment]
+        try:
+            with self.assertRaises(Refusal) as duplicate:
+                attest(
+                    world.store,
+                    digest=sealed["digest"],
+                    grade="attested",
+                    evidence_digest=member,
+                    actor="operator.release",
+                )
+        finally:
+            world.store._commit_with_audit = real  # type: ignore[method-assign]
+            release_mod.current_grade = release_mod_current
+            other_attest.close()
+            other.close()
+        self.assertEqual(duplicate.exception.code, RELEASE_GRADE)
+        self.assertEqual(duplicate.exception.message, "That grade is already recorded.")
+        self.assertEqual(
+            len([event for event in world.store.audit_events() if event["tool"] == "operator.release_attest"]),
+            before,
+        )
+        err = io.StringIO()
+        release_mod.current_grade = lambda _store, _digest: "sealed"  # type: ignore[assignment]
+        try:
+            with redirect_stderr(err):
+                code = main(
+                    [
+                        "release-attest",
+                        "--policy",
+                        str(policy),
+                        "--evidence-root",
+                        str(world.store.root),
+                        "--digest",
+                        sealed["digest"],
+                        "--grade",
+                        "attested",
+                        "--evidence",
+                        member,
+                    ]
+                )
+        finally:
+            release_mod.current_grade = release_mod_current
+        self.assertEqual(code, 2)
+        self.assertIn("already recorded", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_a_closed_release_cannot_be_attested(self) -> None:
+        world, member, sealed, *_rest = self._activate()
+        successor = self._successor(world, member, sealed)
+        supersede(world.store, scope="movement.logistics", digest=successor["digest"], actor="operator.release")
+        before = len([event for event in world.store.audit_events() if event["tool"] == "operator.release_attest"])
+        with self.assertRaises(Refusal) as closed:
+            attest(
+                world.store,
+                digest=sealed["digest"],
+                grade="attested",
+                evidence_digest=member,
+                actor="operator.release",
+            )
+        self.assertEqual(closed.exception.code, RELEASE_ACTIVE)
+        self.assertEqual(closed.exception.message, "A recalled or superseded release cannot be attested.")
+        self.assertEqual(release_mod.current_grade(world.store, sealed["digest"]), "sealed")
+        recall(world.store, scope="movement.logistics", actor="operator.release")
+        with self.assertRaises(Refusal) as recalled:
+            attest(
+                world.store,
+                digest=successor["digest"],
+                grade="attested",
+                evidence_digest=member,
+                actor="operator.release",
+            )
+        self.assertEqual(recalled.exception.message, "A recalled or superseded release cannot be attested.")
+        self.assertEqual(
+            len([event for event in world.store.audit_events() if event["tool"] == "operator.release_attest"]),
+            before,
+        )
