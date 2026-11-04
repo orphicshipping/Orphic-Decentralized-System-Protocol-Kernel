@@ -4,10 +4,10 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 
 ## Counts
 
-- IMPLEMENTED-LOCAL: 13
+- IMPLEMENTED-LOCAL: 14
 - OUT-OF-SCOPE: 4
 - QUALIFIED: 3
-- SPECIFIED: 7
+- SPECIFIED: 6
 
 ## Families
 
@@ -25,7 +25,7 @@ Status is the value in `capabilities/families.json`. `capabilities_list` returns
 
 ### Logistics and trade
 
-- `logistics.operational_records` — SPECIFIED. Evidence: docs/PROGRAM_CHARTER.md section 2.3. Pilot: `none`.
+- `logistics.operational_records` — IMPLEMENTED-LOCAL. Evidence: tests/test_logistics_records.py catalog record_count 2; authorizes_execution false. Pilot: `src/ciw/logistics_profile.py`.
 - `logistics.trade_capture` — OUT-OF-SCOPE. Evidence: tests/test_domain_scope.py domain_forbidden. Pilot: `none`.
 
 ### Physical systems and metrology

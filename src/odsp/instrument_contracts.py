@@ -13,6 +13,8 @@ from odsp.instruments.covariance import INSTRUMENT_ID as COVARIANCE_ID
 from odsp.instruments.covariance import RESULT_SCHEMA
 from odsp.instruments.crs_reproject import INSTRUMENT_ID as REPROJECT_ID
 from odsp.instruments.epoch_change import INSTRUMENT_ID as EPOCH_ID
+from odsp.instruments.logistics_records import CONTRACT as LOGISTICS_CONTRACT
+from odsp.instruments.logistics_records import INSTRUMENT_ID as LOGISTICS_ID
 from odsp.instruments.scene_control import INSTRUMENT_ID as SCENE_ID
 from odsp.pins import pin_index
 from odsp.refusals import INVALID_ARGUMENT, MISSING_GRANT, WORKER_FAILED, Refusal
@@ -24,6 +26,7 @@ _EXACT = {
     BAND_ID: {"index": "ndvi"},
     CLOUD_ID: {"qa": "bounds"},
     SCENE_ID: {"bind": "retained"},
+    LOGISTICS_ID: {"read": "fixture"},
 }
 _PAIRS = {
     RECONCILE_ID: ("survey", "control", "survey_digest", "control_digest"),
@@ -61,6 +64,23 @@ _DECLARED = {
         "schema": "odsp.scene_control_result.v1",
         "fields": frozenset(
             {"schema", "instrument_id", "needs_review", "raster_digest", "gnss_digest", "fused", "actuation"}
+        ),
+    },
+    LOGISTICS_ID: {
+        "schema": "odsp.logistics_records_result.v1",
+        "fields": frozenset(
+            {
+                "schema",
+                "instrument_id",
+                "needs_review",
+                "input_digest",
+                "adapter_contract_commit",
+                "source_kind",
+                "synthetic",
+                "live_endpoint",
+                "authorizes_execution",
+                "record_count",
+            }
         ),
     },
 }
@@ -143,6 +163,17 @@ def _accept_declared(produced: dict[str, Any], body: dict[str, Any], declared: d
         if produced.get("index") != "ndvi" or produced.get("input_digest") != evidence[0] or not isinstance(values, list) or not values:
             raise _refuse()
         if abs(sum(float(value) for value in values) / len(values) - float(produced["mean"])) > 1e-9:
+            raise _refuse()
+    elif instrument_id == LOGISTICS_ID:
+        if (
+            produced.get("input_digest") != evidence[0]
+            or produced.get("authorizes_execution") is not False
+            or produced.get("live_endpoint") is not False
+            or produced.get("synthetic") is not True
+            or produced.get("adapter_contract_commit") != LOGISTICS_CONTRACT
+            or type(produced.get("record_count")) is not int
+            or produced["record_count"] < 0
+        ):
             raise _refuse()
     elif instrument_id == CLOUD_ID:
         if (

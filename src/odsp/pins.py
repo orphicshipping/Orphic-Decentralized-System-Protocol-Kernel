@@ -30,6 +30,7 @@ _FIXED_SOURCE = {
     "geo.band_index@1.0.0": _PACKAGE / "instruments" / "band_index.py",
     "geo.cloud_qa@1.0.0": _PACKAGE / "instruments" / "cloud_qa.py",
     "geo.scene_control@1.0.0": _PACKAGE / "instruments" / "scene_control.py",
+    "logistics.operational_records@1.0.0": _PACKAGE / "instruments" / "logistics_records.py",
 }
 _MAX_SOURCE_BYTES = 2_000_000
 _PILOT_COMMIT = "34361b982537e1d9b9cbf7aad5ed9b99cff3887f"
