@@ -68,6 +68,7 @@ def loads(raw: str | None) -> dict[str, Any] | None:
 
 class SqliteBackend:
     def __init__(self, path: str) -> None:
+        self.path = path
         self._db = sqlite3.connect(path)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)

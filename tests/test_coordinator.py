@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -15,7 +16,7 @@ import unittest
 from pathlib import Path
 
 from odsp.coordinator.backend import CorruptRecord, PostgresBackend, SqliteBackend
-from odsp.coordinator.service import Crash, Coordinator, _canonical
+from odsp.coordinator.service import Crash, Coordinator, _canonical, checkpoint_digest
 from odsp.coordinator.transport import MemoryTransport
 
 ARGUMENTS = {"sample": 1}
@@ -23,6 +24,23 @@ ARGUMENTS = {"sample": 1}
 
 def _sqlite(path: Path) -> Coordinator:
     return Coordinator(SqliteBackend(str(path)))
+
+
+def _operator_receipt(path: Path) -> dict:
+    """The receipt written at checkpoint time. It is not the snapshot file."""
+    return json.loads(Path(str(path) + ".receipt.json").read_text(encoding="utf-8"))
+
+
+def _table_rows(backend: SqliteBackend) -> dict[str, list[tuple]]:
+    queries = {
+        "jobs": "SELECT idempotency_key, request_digest, operation, status, fencing_token, executions, body FROM jobs ORDER BY idempotency_key",
+        "chain": "SELECT seq, previous_hash, record_hash, payload FROM chain ORDER BY seq",
+        "outbox": "SELECT seq, subject, body FROM outbox ORDER BY seq",
+        "leases": "SELECT name, token, holder FROM leases ORDER BY name",
+        "handoffs": "SELECT grant_id, artifact, receipt FROM handoffs ORDER BY grant_id",
+        "exclusives": "SELECT name, holder FROM exclusives ORDER BY name",
+    }
+    return {name: [tuple(row) for row in backend.execute(sql).fetchall()] for name, sql in queries.items()}
 
 
 class CoordinatorTest(unittest.TestCase):
@@ -38,7 +56,7 @@ class CoordinatorTest(unittest.TestCase):
             snapshot = clean.checkpoint()
             clean.close()
             restored = _sqlite(root / "restored.sqlite")
-            restored.restore(snapshot)
+            restored.restore(snapshot, _operator_receipt(root / "clean.sqlite"))
             self.assertEqual(restored.checkpoint()["digest"], snapshot["digest"])
             self.assertEqual(restored.verify_chain(), snapshot["chain_head"])
             restored.close()
@@ -54,7 +72,7 @@ class CoordinatorTest(unittest.TestCase):
             intent_snapshot = resumed.checkpoint()
             resumed.close()
             cold = _sqlite(root / "intent-cold.sqlite")
-            cold.restore(intent_snapshot)
+            cold.restore(intent_snapshot, _operator_receipt(root / "intent.sqlite"))
             self.assertEqual(cold.checkpoint()["digest"], intent_snapshot["digest"])
             cold.close()
 
@@ -240,3 +258,89 @@ class CoordinatorTest(unittest.TestCase):
         finally:
             server.terminate()
             server.wait(timeout=2)
+
+
+class RestoreIntegrityTest(unittest.TestCase):
+    def _snapshot(self, root: Path) -> tuple[Coordinator, dict, dict]:
+        source = _sqlite(root / "source.sqlite")
+        source.submit("measure", ARGUMENTS, "job-a")
+        source.submit("measure", {"sample": 2}, "job-b")
+        source.hold_exclusive("gauge")
+        source.handoff("grant-1", {"native": {"value": 1}})
+        snapshot = source.checkpoint()
+        receipt = _operator_receipt(root / "source.sqlite")
+        source.close()
+        return source, snapshot, receipt
+
+    def test_a_valid_restore_matches_the_operator_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _source, snapshot, receipt = self._snapshot(root)
+            restored = _sqlite(root / "restored.sqlite")
+            restored.restore(snapshot, receipt)
+            self.assertEqual(restored.checkpoint()["digest"], receipt["digest"])
+            self.assertEqual(restored.verify_chain(), receipt["chain_head"])
+            restored.close()
+
+    def test_tampering_each_covered_table_writes_nothing(self) -> None:
+        fields = {
+            "jobs": lambda snapshot: snapshot["jobs"].__setitem__(0, _replaced(snapshot["jobs"][0], 1, "sha256:" + "ab" * 32)),
+            "outbox": lambda snapshot: snapshot["outbox"].__setitem__(0, _replaced(snapshot["outbox"][0], 2, "{\"tampered\":true}")),
+            "exclusives": lambda snapshot: snapshot["exclusives"].__setitem__(0, ("gauge", "other")),
+            "chain": lambda snapshot: snapshot["chain"].__setitem__(0, _replaced(snapshot["chain"][0], 3, snapshot["chain"][0][3] + " ")),
+            "leases": lambda snapshot: snapshot["leases"].__setitem__(0, _replaced(snapshot["leases"][0], 1, 99)),
+            "handoffs": lambda snapshot: snapshot["handoffs"].__setitem__(
+                0, _replaced(snapshot["handoffs"][0], 1, '{"tampered":true}')
+            ),
+        }
+        for name, tamper in fields.items():
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _source, snapshot, receipt = self._snapshot(root)
+                    prior = _sqlite(root / "prior.sqlite")
+                    prior.submit("measure", {"kept": True}, "keep-me")
+                    prior.backend.commit()
+                    before_rows = _table_rows(prior.backend)
+                    before_bytes = Path(prior.backend.path).read_bytes()
+                    tamper(snapshot)
+                    snapshot["digest"] = checkpoint_digest(snapshot)
+                    with self.assertRaises(ValueError) as caught:
+                        prior.restore(snapshot, receipt)
+                    self.assertEqual(str(caught.exception), "checkpoint does not match the operator receipt")
+                    self.assertEqual(_table_rows(prior.backend), before_rows)
+                    self.assertEqual(Path(prior.backend.path).read_bytes(), before_bytes)
+                    prior.close()
+
+    def test_a_failure_mid_restore_rolls_back(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _source, snapshot, receipt = self._snapshot(root)
+            prior = _sqlite(root / "prior.sqlite")
+            prior.submit("measure", {"kept": True}, "keep-me")
+            before_rows = _table_rows(prior.backend)
+            before_bytes = Path(prior.backend.path).read_bytes()
+            real = prior.backend.execute
+
+            def inject(sql: str, params: tuple = ()) -> object:
+                if sql.startswith("INSERT INTO chain"):
+                    raise RuntimeError("injected")
+                return real(sql, params)
+
+            prior.backend.execute = inject  # type: ignore[method-assign]
+            with self.assertRaises(RuntimeError) as caught:
+                prior.restore(snapshot, receipt)
+            self.assertEqual(str(caught.exception), "injected")
+            prior.backend.execute = real  # type: ignore[method-assign]
+            self.assertEqual(_table_rows(prior.backend), before_rows)
+            self.assertEqual(Path(prior.backend.path).read_bytes(), before_bytes)
+            prior.close()
+            reopened = _sqlite(root / "prior.sqlite")
+            self.assertEqual(_table_rows(reopened.backend), before_rows)
+            reopened.close()
+
+
+def _replaced(row: tuple, index: int, value: object) -> tuple:
+    items = list(row)
+    items[index] = value
+    return tuple(items)

@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
+from pathlib import Path
 from typing import Any
 
 from odsp.coordinator.backend import CorruptRecord, loads
@@ -20,6 +22,10 @@ from odsp.coordinator.backend import CorruptRecord, loads
 GENESIS = hashlib.sha256(b"odsp.coordinator-chain.v1").hexdigest()
 HOSTED_FAILOVER = "SPECIFIED"
 PLANETSCALE = "SPECIFIED PlanetScale owner decision; nothing is provisioned"
+# The digest covers the whole checkpoint. chain_head is included. The digest
+# field itself is not: restore trusts the operator receipt, not that field.
+_CHECKPOINT_FIELDS = ("jobs", "chain", "outbox", "leases", "handoffs", "exclusives", "chain_head")
+RECEIPT_SCHEMA = "odsp.coordinator-checkpoint-receipt.v1"
 
 
 class Crash(Exception):
@@ -34,6 +40,25 @@ def _canonical(value: Any) -> bytes:
 
 def _digest(value: Any) -> str:
     return "sha256:" + hashlib.sha256(_canonical(value)).hexdigest()
+
+
+def checkpoint_digest(snapshot: dict[str, Any]) -> str:
+    """Digest of the checkpoint body. This does not read snapshot['digest']."""
+    return _digest({key: snapshot[key] for key in _CHECKPOINT_FIELDS})
+
+
+def _chain_head_of(rows: list[tuple]) -> str:
+    previous = GENESIS
+    last = GENESIS
+    for _seq, previous_hash, record_hash, payload in rows:
+        if previous_hash != previous:
+            raise ValueError("coordinator chain previous hash differs")
+        actual = hashlib.sha256(previous.encode() + payload.encode("ascii")).hexdigest()
+        if actual != record_hash:
+            raise ValueError("coordinator chain record hash differs")
+        previous = record_hash
+        last = record_hash
+    return last
 
 
 def _refused(code: str) -> dict[str, Any]:
@@ -222,46 +247,85 @@ class Coordinator:
             "handoffs": rows("SELECT grant_id, artifact, receipt FROM handoffs ORDER BY grant_id"),
         }
         snapshot["exclusives"] = rows("SELECT name, holder FROM exclusives ORDER BY name")
-        snapshot["digest"] = _digest({key: snapshot[key] for key in ("jobs", "chain", "outbox", "leases", "handoffs", "exclusives")})
         snapshot["chain_head"] = self.verify_chain()
+        snapshot["digest"] = checkpoint_digest(snapshot)
+        self.receipt = {
+            "schema": RECEIPT_SCHEMA,
+            "digest": snapshot["digest"],
+            "chain_head": snapshot["chain_head"],
+        }
+        self._write_receipt(self.receipt)
         return snapshot
 
-    def restore(self, snapshot: dict[str, Any]) -> None:
+    def _write_receipt(self, receipt: dict[str, Any]) -> None:
+        """Operator-held receipt beside a SQLite coordinator file. Not part of the snapshot."""
+        path = getattr(self.backend, "path", None)
+        if not path:
+            return
+        target = Path(str(path) + ".receipt.json")
+        temporary = Path(str(path) + ".receipt.json.tmp")
+        temporary.write_text(json.dumps(receipt, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+        os.replace(temporary, target)
+
+    def restore(self, snapshot: dict[str, Any], receipt: dict[str, Any]) -> None:
+        """Replace this coordinator from a checkpoint only when the operator receipt matches.
+
+        The receipt digest is the one recorded at checkpoint time. snapshot['digest']
+        is not authority. Validation finishes before the first write. The writes
+        are one transaction and roll back together.
+        """
         if snapshot.get("schema") != "odsp.coordinator-checkpoint.v1":
             raise ValueError("unknown checkpoint")
-        for key, digest, operation, status, token, executions, body in snapshot["jobs"]:
-            loads(body)
-            self.backend.execute(
-                "INSERT INTO jobs (idempotency_key, request_digest, operation, status, fencing_token, executions, body) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (key, digest, operation, status, token, executions, body),
-            )
-        for seq, previous, record, payload in snapshot["chain"]:
-            self.backend.execute(
-                "INSERT INTO chain (seq, previous_hash, record_hash, payload) VALUES (?, ?, ?, ?)",
-                (seq, previous, record, payload),
-            )
-        for seq, subject, body in snapshot["outbox"]:
-            self.backend.execute("INSERT INTO outbox (seq, subject, body) VALUES (?, ?, ?)", (seq, subject, body))
-        for name, token, holder in snapshot["leases"]:
-            self.backend.execute("INSERT INTO leases (name, token, holder) VALUES (?, ?, ?)", (name, token, holder))
-        for grant_id, artifact, receipt in snapshot["handoffs"]:
-            loads(artifact)
-            loads(receipt)
-            self.backend.execute(
-                "INSERT INTO handoffs (grant_id, artifact, receipt) VALUES (?, ?, ?)",
-                (grant_id, artifact, receipt),
-            )
-        exclusives = snapshot.get("exclusives")
-        if exclusives is None:
+        if snapshot.get("exclusives") is None:
             raise ValueError("checkpoint is missing exclusives")
-        for name, holder in exclusives:
-            self.backend.execute(
-                "INSERT INTO exclusives (name, holder) VALUES (?, ?)",
-                (name, holder),
-            )
-        self.backend.commit()
-        if self.verify_chain() != snapshot["chain_head"]:
+        for field in _CHECKPOINT_FIELDS:
+            if field not in snapshot:
+                raise ValueError("checkpoint is missing " + field)
+        if not isinstance(receipt, dict) or receipt.get("schema") != RECEIPT_SCHEMA:
+            raise ValueError("checkpoint receipt is not operator-held")
+        trusted = receipt.get("digest")
+        if not isinstance(trusted, str) or not trusted.startswith("sha256:") or len(trusted) != 71:
+            raise ValueError("checkpoint receipt digest is missing")
+        if checkpoint_digest(snapshot) != trusted:
+            raise ValueError("checkpoint does not match the operator receipt")
+        head = _chain_head_of(list(snapshot["chain"]))
+        if head != snapshot.get("chain_head") or head != receipt.get("chain_head"):
             raise ValueError("restored chain head differs")
+        self.backend.begin_immediate()
+        try:
+            for key, digest, operation, status, token, executions, body in snapshot["jobs"]:
+                loads(body)
+                self.backend.execute(
+                    "INSERT INTO jobs (idempotency_key, request_digest, operation, status, fencing_token, executions, body) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (key, digest, operation, status, token, executions, body),
+                )
+            for seq, previous, record, payload in snapshot["chain"]:
+                self.backend.execute(
+                    "INSERT INTO chain (seq, previous_hash, record_hash, payload) VALUES (?, ?, ?, ?)",
+                    (seq, previous, record, payload),
+                )
+            for seq, subject, body in snapshot["outbox"]:
+                self.backend.execute("INSERT INTO outbox (seq, subject, body) VALUES (?, ?, ?)", (seq, subject, body))
+            for name, token, holder in snapshot["leases"]:
+                self.backend.execute("INSERT INTO leases (name, token, holder) VALUES (?, ?, ?)", (name, token, holder))
+            for grant_id, artifact, claim_receipt in snapshot["handoffs"]:
+                loads(artifact)
+                loads(claim_receipt)
+                self.backend.execute(
+                    "INSERT INTO handoffs (grant_id, artifact, receipt) VALUES (?, ?, ?)",
+                    (grant_id, artifact, claim_receipt),
+                )
+            for name, holder in snapshot["exclusives"]:
+                self.backend.execute(
+                    "INSERT INTO exclusives (name, holder) VALUES (?, ?)",
+                    (name, holder),
+                )
+            if self.verify_chain() != head:
+                raise ValueError("restored chain head differs")
+            self.backend.commit()
+        except Exception:
+            self.backend.rollback()
+            raise
 
     def resume(self, idempotency_key: str, operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Continue a job whose intent committed and whose receipt did not."""
