@@ -34,6 +34,7 @@ from odsp.refusals import (
     NOT_FOUND,
     RECOVERY_HOLD,
     Refusal,
+    STORE_BUSY,
     STORE_UNSAFE,
 )
 from odsp.stages import prepare_stage
@@ -51,9 +52,16 @@ class JournalError(Exception):
 
 
 def is_sqlite_busy(exc: BaseException) -> bool:
-    """True only when this exception's SQLite code is BUSY or LOCKED."""
+    """True when the primary SQLite code is BUSY or LOCKED.
+
+    Extended codes keep that primary code in the low byte, so
+    SQLITE_BUSY_RECOVERY (261), SQLITE_BUSY_SNAPSHOT (517), and
+    SQLITE_BUSY_TIMEOUT (773) count as busy.
+    """
     code = getattr(exc, "sqlite_errorcode", None)
-    return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    if not isinstance(code, int):
+        return False
+    return (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
 def _now() -> str:
@@ -889,7 +897,7 @@ class Store:
                     self._truncate_jsonl(offset)
                     self._restore_anchor(prior_anchor)
                 if is_sqlite_busy(exc):
-                    raise
+                    raise Refusal(STORE_BUSY, "The store is busy. Retry the request.", final=False) from exc
                 raise JournalError("audit journal write failed") from exc
 
     def _record_audit(

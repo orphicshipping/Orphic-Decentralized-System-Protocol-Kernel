@@ -54,7 +54,7 @@ Stdio is newline-delimited JSON-RPC: one JSON object per line, no embedded newli
 
 `review_request` returns a held receipt (`model_writable: false`). `review_status` reads it.
 
-Final refusal codes the model must not treat as retryable transport errors:
+Refusal codes. Every code in the first table is final: the model must not treat it as a retryable transport error. `store_busy` is the exception and is listed separately.
 
 | Code | When |
 |---|---|
@@ -73,12 +73,17 @@ Final refusal codes the model must not treat as retryable transport errors:
 | `journal_unavailable` | The audit journal could not be written. The instrument is not started, or a result already computed is not retained. |
 | `attempt_limit` | The plan already has 8 distinct attempt keys. |
 | `internal_error` | An unexpected exception. It is audited as its type name. The model does not receive a traceback. |
-| `store_busy` | SQLite returned `SQLITE_BUSY` or `SQLITE_LOCKED` after the busy timeout. Not final. The caller may retry. No partial write is kept. |
 | `release_unsealed` | Attest or activate names a digest that is not a sealed release for that scope. |
 | `release_already_sealed` | The manifest digest is already sealed. The operator command exits 2 and writes no audit row. |
 | `release_grade` | A grade skips a step, or activation asks for a grade the digest does not hold. |
 | `release_evidence` | A member or a grade cites a digest that is not retained, or independent verification has no verification record from that principal. |
 | `release_verifier` | The sealing principal attests `independently_verified`. |
+
+Retryable refusal:
+
+| Code | When |
+|---|---|
+| `store_busy` | The SQLite primary code is `SQLITE_BUSY` (5) or `SQLITE_LOCKED` (6), including extended codes such as 261, 262, 517, 518, and 773. Not final. The caller may retry. The transaction is rolled back, so no partial write and no audit row are kept. The refusal itself is not audited: the lock is still held, and this path does not retry the journal write. |
 
 ## Companion isolation
 
