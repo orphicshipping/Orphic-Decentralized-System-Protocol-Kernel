@@ -13,5 +13,5 @@ if ! command -v strace >/dev/null 2>&1; then
 fi
 strace -f -o "$OUT.raw" python3 -c 'print(1)' >/dev/null
 # Names only. This is a draft, not a filter.
-sed -n 's/.*\([a-z0-9_]*\)(.*/\1/p' "$OUT.raw" | sort -u >"$OUT"
+sed -n 's/^[0-9][0-9]* \([a-zA-Z_][a-zA-Z0-9_]*\)(.*/\1/p' "$OUT.raw" | sort -u >"$OUT"
 echo "BLOCKED draft written to $OUT; not applied"
