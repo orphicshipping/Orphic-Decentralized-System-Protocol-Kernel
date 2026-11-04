@@ -31,6 +31,10 @@ class WoodpeckerCiTest(OdspTest):
         for command in unit:
             self.assertIn(command, runs)
             self.assertEqual(wp.count(command), 1)
+        cantera = 'python -m pip install "cantera==3.2.0"'
+        self.assertEqual(runs.count(cantera), 1)
+        self.assertEqual(wp.count(cantera), 1)
+        self.assertIn("cantera==3.2.0", (ROOT / "requirements-test.txt").read_text(encoding="utf-8"))
         self.assertIn('python-version: ["3.12", "3.13"]', ci)
         self.assertIn("python:3.12.12-bookworm@sha256:", wp)
         self.assertIn("python:3.13.9-bookworm@sha256:", wp)
